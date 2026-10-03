@@ -193,9 +193,24 @@ export function useAdaptivePlayback(options: AdaptivePlaybackOptions) {
   function bindHLS(instance: Hls, initialLevel: number, original = false) {
     let windowRecoveryRequested = false;
     let syncRecoveryRequested = false;
+    let audioRecoveryRequested = false;
     const syncGuard = new AVSyncGuard();
-    instance.on(Hls.Events.MANIFEST_PARSED, () => {
+    instance.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
       if (hls !== instance) return;
+      if (audioRecoveryRequested) return;
+      // Adaptive video segments have no embedded audio. Hls.js can filter out
+      // unsupported alternate audio codecs without emitting a fatal error,
+      // leaving otherwise valid video playing silently. Original HLS uses
+      // muxed segments instead and does not require alternate audio tracks.
+      if (!original && options.probe.value?.audio?.length && !data.audioTracks.length) {
+        audioRecoveryRequested = true;
+        const details = "No playable audio tracks remained after HLS manifest codec filtering.";
+        instance.stopLoad();
+        if (options.onCodecFailure(details)) return;
+        options.clearStartupWatchdog();
+        options.failPlayback("Audio playback failed.", details);
+        return;
+      }
       if (!original) {
         scaledLevelIndices = instance.levels.map((_, index) => index);
         options.availableLevels.value = scaledLevelIndices.map((levelIndex) => {
