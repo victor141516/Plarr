@@ -4,3 +4,10 @@
 web/node_modules/
 web/dist/
 *.tsbuildinfo
+.test-runtime/
+scripts/__pycache__/
+browser-*.json
+matrix-*.json
+playback-baseline*.json
+playback-legacy-*.json
+transition-matrix-*.json
