@@ -24,8 +24,8 @@ import (
 
 const (
 	hlsSegmentSeconds    = 2
-	hlsVideoCacheVersion = "hls-v13-no-reorder"
-	hlsAudioCacheVersion = "audio-hls-v11-standard-5.1-layout"
+	hlsVideoCacheVersion = "hls-v14-exact-origin"
+	hlsAudioCacheVersion = "audio-hls-v12-exact-origin"
 	originalCacheVersion = "original-av-hls-v6-standard-5.1-layout"
 	downloadAudioBitrate = 96_000
 	defaultSessionIdle   = 15 * time.Second
@@ -285,17 +285,19 @@ func hlsStartNumber(start float64, _ int) int {
 func hlsVideoInputArgs(path string, inputStart float64) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
 	if inputStart > 0 {
-		args = append(args, "-copyts", "-start_at_zero", "-ss", strconv.FormatFloat(inputStart, 'f', 3, 64), "-noaccurate_seek")
+		// Players map the first buffered frame to the requested window start.
+		// Adaptive video is always encoded, so FFmpeg can discard the frames
+		// between the preceding source keyframe and that exact timestamp.
+		args = append(args, "-copyts", "-start_at_zero", "-ss", strconv.FormatFloat(inputStart, 'f', 3, 64))
 	}
 	return append(args, "-i", path, "-map", "0:v:0", "-an")
 }
 
 func hlsForceKeyFrames() string {
-	// A stream-copied Original rendition can only start fragments at source
-	// keyframes. Mirroring those keyframes in every encoded rendition keeps
-	// alternate HLS levels on the same fragment and PTS timeline, irrespective
-	// of the source GOP cadence.
-	return "source"
+	// Every adaptive level shares one segment grid measured from the window
+	// start, irrespective of the source GOP cadence. Original playback uses its
+	// own muxed playlist and never shares fragments with these levels.
+	return fmt.Sprintf("expr:gte(t,n_forced*%d)", hlsSegmentSeconds)
 }
 
 func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int, color ColorMode, dir, target string) []string {
@@ -325,6 +327,10 @@ func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int
 			"-hls_time", segmentSeconds,
 			"-hls_playlist_type", "event",
 			"-hls_segment_type", "fmp4",
+			// Store the source timestamp in each fragment. The muxer otherwise
+			// puts the window start in an edit list, which hls.js ignores but
+			// browsers apply, so video never overlaps the separate audio lane.
+			"-hls_segment_options", "movflags=+frag_discont",
 			"-hls_fmp4_init_filename", "init.mp4",
 			"-hls_flags", "append_list+independent_segments",
 		)
@@ -543,19 +549,22 @@ func (m *Manager) ReadyAudioHLS(path string, index int, start float64, copySourc
 func audioHLSArgs(path string, index int, start float64, dir, target string, startNumber int, copySource bool, sourceCodec string, channels int) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
 	if start > 0 {
-		args = append(args, "-copyts", "-start_at_zero")
-		args = append(args, "-ss", strconv.FormatFloat(start, 'f', 3, 64))
-		// Audio is shared by every adaptive video level, including stream-copy
-		// Original. Retaining the source pre-roll is therefore an invariant, not
-		// an Original-only mode.
-		args = append(args, "-noaccurate_seek")
+		// Start at the same exact source timestamp as every adaptive video level.
+		args = append(args, "-copyts", "-start_at_zero", "-ss", strconv.FormatFloat(start, 'f', 3, 64))
 	}
 	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", index), "-vn", "-c:a")
 	if copySource {
 		args = append(args, "copy")
+		if start > 0 {
+			// Input seeking keeps copied packets back to the preceding video
+			// keyframe. Trim them on output, then undo the timestamp rebase that
+			// output seeking applies so both lanes stay on the source clock.
+			seek := strconv.FormatFloat(start, 'f', 3, 64)
+			args = append(args, "-ss", seek, "-output_ts_offset", seek)
+		}
 	} else {
 		args = append(args, "aac", "-b:a", strconv.Itoa(compatibilityAudioBitrate(channels)))
-		args = appendCompatibilityAudioFilters(args, channels, start)
+		args = appendCompatibilityAudioFilters(args, channels, 0)
 	}
 	return append(args,
 		"-muxdelay", "0",

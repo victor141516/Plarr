@@ -22,8 +22,8 @@ func TestEveryVideoContainerUsesTheSourcePTSWithoutMuxOffset(t *testing.T) {
 	r := config.Rendition{Label: "240p", Height: 240, VideoBitrate: 180_000}
 	for _, color := range []ColorMode{ColorSDR, ColorHDR} {
 		joined := strings.Join(hlsVideoOutputArgs(r, 1286, 0, color, "cache", "cache/index.m3u8"), " ")
-		if !strings.Contains(joined, "-force_key_frames source") {
-			t.Fatalf("%s video does not mirror source keyframes: %s", color, joined)
+		if !strings.Contains(joined, "-force_key_frames expr:gte(t,n_forced*2)") {
+			t.Fatalf("%s video does not use the shared two-second grid: %s", color, joined)
 		}
 		if !strings.Contains(joined, "-bf 0") {
 			t.Fatalf("%s video allows reordered DTS to shift the independent audio timeline: %s", color, joined)
@@ -31,27 +31,25 @@ func TestEveryVideoContainerUsesTheSourcePTSWithoutMuxOffset(t *testing.T) {
 		if !strings.Contains(joined, "-muxdelay 0 -f hls") {
 			t.Fatalf("%s video can acquire a container-specific timestamp offset: %s", color, joined)
 		}
+		if color == ColorHDR && !strings.Contains(joined, "-hls_segment_options movflags=+frag_discont") {
+			t.Fatalf("HDR fragments hide the window start in an edit list: %s", joined)
+		}
 	}
 }
 
-func TestTranscodedVideoHLSKeepsTheSourceTimelineForOriginalSwitches(t *testing.T) {
-	joined := strings.Join(hlsVideoInputArgs("movie.mkv", 1286), " ")
-	if !strings.Contains(joined, "-copyts -start_at_zero -ss 1286.000 -noaccurate_seek -i movie.mkv") {
-		t.Fatalf("transcoded video HLS did not retain the source keyframe pre-roll: %s", joined)
-	}
-	if expression := hlsForceKeyFrames(); expression != "source" {
-		t.Fatalf("transcoded keyframes do not mirror the source timeline: %s", expression)
-	}
-}
-
-func TestAdaptiveAudioAlwaysKeepsAndMutesTheSharedPreroll(t *testing.T) {
-	args := audioHLSArgs("movie.mkv", 1, 1286, "cache", "cache/index.m3u8", 643, false, "aac", 2)
-	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "-copyts -start_at_zero -ss 1286.000 -noaccurate_seek -i movie.mkv") {
-		t.Fatalf("adaptive audio did not retain the same source pre-roll as every video level: %s", joined)
-	}
-	if !strings.Contains(joined, "-af volume=enable='lt(t,1286.000)':volume=0") {
-		t.Fatalf("audio before the requested playback window was not muted: %s", joined)
+func TestAdaptiveLanesStartAtTheExactRequestedTimestamp(t *testing.T) {
+	for lane, args := range map[string][]string{
+		"video":      hlsVideoInputArgs("movie.mkv", 1286),
+		"audio":      audioHLSArgs("movie.mkv", 1, 1286, "cache", "cache/index.m3u8", 643, false, "ac3", 2),
+		"copied MP3": audioHLSArgs("movie.mkv", 1, 1286, "cache", "cache/index.m3u8", 643, true, "mp3", 2),
+	} {
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-copyts -start_at_zero -ss 1286.000 -i movie.mkv") {
+			t.Fatalf("%s retained media from before the requested window: %s", lane, joined)
+		}
+		if lane == "copied MP3" && !strings.Contains(joined, "-c:a copy -ss 1286.000 -output_ts_offset 1286.000") {
+			t.Fatalf("copied packets were not trimmed on the source clock: %s", joined)
+		}
 	}
 }
 
