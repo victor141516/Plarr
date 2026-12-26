@@ -88,5 +88,5 @@ export function usePlaybackLease(options: PlaybackLeaseOptions) {
   useEventListener(window, "pagehide", close);
   onScopeDispose(close);
 
-  return { touch, close, cancelActiveJobs, resumeActiveJobs };
+  return { cancelActiveJobs, resumeActiveJobs };
 }

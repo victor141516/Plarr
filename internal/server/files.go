@@ -17,7 +17,7 @@ import (
 // original serves the untouched file. Playing it needs no encoder, so any that
 // the session was using stops.
 func (s *Server) original(w http.ResponseWriter, r *http.Request) {
-	s.Transcode.CancelSession(validSession(r.URL.Query().Get("session")))
+	s.Transcode.StopPlayback(validSession(r.URL.Query().Get("session")))
 	if file, ok := s.resolve(w, r); ok {
 		serveMedia(w, r, file.path)
 	}
@@ -65,7 +65,7 @@ func (s *Server) remux(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := parsePlayback(r.URL.Query(), file, source)
-	s.Transcode.CancelSession(p.session)
+	s.Transcode.StopPlayback(p.session)
 	streamHeaders(w)
 	committed, err := s.Transcode.StreamRemux(r.Context(), p.original(), w)
 	s.streamProblem(w, r, file, "remux.stream", committed, err,

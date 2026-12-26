@@ -42,10 +42,10 @@ func (f windowFiles) state() windowState {
 	}
 	playlist := string(contents)
 	switch {
+	case strings.Contains(playlist, "#EXT-X-ENDLIST"):
+		return windowComplete // possibly without segments, past the last packet
 	case !strings.Contains(playlist, f.suffix):
 		return windowEmpty
-	case strings.Contains(playlist, "#EXT-X-ENDLIST"):
-		return windowComplete
 	default:
 		return windowPlayable
 	}

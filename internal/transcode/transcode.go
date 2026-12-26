@@ -66,6 +66,10 @@ func (m *Manager) Capabilities() map[string]any { return m.hardware.capabilities
 // closing, the lease expires and stops them.
 func (m *Manager) TouchSession(session string) { m.jobs.touch(session) }
 
+// StopPlayback stops the source a session was playing, before it opens another.
+// Its thumbnails belong to the file and continue.
+func (m *Manager) StopPlayback(session string) { m.jobs.cancelLanes(session, laneVideo, laneAudio) }
+
 // CancelSession stops everything that only this session was using.
 func (m *Manager) CancelSession(session string) { m.jobs.cancel(session) }
 

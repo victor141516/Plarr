@@ -37,7 +37,6 @@ function castTracks(options: CastMediaOptions): CastTrack[] {
   return [
     ...options.subtitleTracks.map((track) => ({
       id: subtitleTrackOffset + track.index,
-      type: "text" as const,
       contentId: absoluteURL(
         options.origin,
         playbackURL(

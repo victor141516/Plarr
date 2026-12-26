@@ -6,7 +6,6 @@ export type CastAvailability =
 
 export interface CastTrack {
   id: number;
-  type: "audio" | "text";
   contentId?: string;
   contentType?: string;
   name: string;

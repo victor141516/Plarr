@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,7 +45,7 @@ func startWriter(t *testing.T, r *registry, session string, in lane, key string)
 	t.Helper()
 	stopped = make(chan struct{})
 	files := r.window(key)
-	if err := r.watch(context.Background(), session, in, files, func(ctx context.Context) error {
+	if _, err := r.open(context.Background(), session, in, files, func(ctx context.Context) error {
 		publish(t, files, "")
 		<-ctx.Done()
 		close(stopped)
@@ -55,6 +54,17 @@ func startWriter(t *testing.T, r *registry, session string, in lane, key string)
 		t.Fatal(err)
 	}
 	return stopped
+}
+
+func openComplete(t *testing.T, r *registry, session, key string) {
+	t.Helper()
+	complete, err := r.open(context.Background(), session, laneVideo, r.window(key), func(context.Context) error {
+		t.Error("a complete window was written again")
+		return nil
+	})
+	if err != nil || !complete {
+		t.Fatalf("complete window: complete=%v err=%v", complete, err)
+	}
 }
 
 func expectStopped(t *testing.T, stopped <-chan struct{}, message string) {
@@ -81,7 +91,7 @@ func TestWriterSurvivesTheRequestThatStartedIt(t *testing.T) {
 	proceed, finished := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := r.watch(ctx, "viewer", laneAudio, files, func(context.Context) error {
+	_, err := r.open(ctx, "viewer", laneAudio, files, func(context.Context) error {
 		defer close(finished)
 		<-proceed
 		publish(t, files, "")
@@ -112,7 +122,7 @@ func TestSwitchingToAFinishedWindowStopsThePreviousWriter(t *testing.T) {
 	r := testRegistry(t, 1<<30)
 	stopped := startWriter(t, r, "viewer", laneVideo, "first")
 	publish(t, r.window("cached"), "#EXT-X-ENDLIST\n")
-	r.watchComplete("viewer", laneVideo, "cached")
+	openComplete(t, r, "viewer", "cached")
 	expectStopped(t, stopped, "an abandoned window kept its encoder")
 }
 
@@ -122,7 +132,7 @@ func TestReturningToAWindowKeepsItProtected(t *testing.T) {
 		if !fileExists(r.window(key).playlist) {
 			publish(t, r.window(key), "#EXT-X-ENDLIST\n")
 		}
-		r.watchComplete("viewer", laneVideo, key)
+		openComplete(t, r, "viewer", key)
 	}
 	r.evict()
 	if !fileExists(r.window("a").playlist) || fileExists(r.window("b").dir) {
@@ -134,7 +144,7 @@ func TestSharedWriterStopsWithItsLastViewer(t *testing.T) {
 	r := testRegistry(t, 1<<30)
 	stopped := startWriter(t, r, "a", laneVideo, "shared")
 	files := r.window("shared")
-	if err := r.watch(context.Background(), "b", laneVideo, files, func(context.Context) error {
+	if _, err := r.open(context.Background(), "b", laneVideo, files, func(context.Context) error {
 		t.Error("a second encoder was started for the same window")
 		return nil
 	}); err != nil {
@@ -146,11 +156,11 @@ func TestSharedWriterStopsWithItsLastViewer(t *testing.T) {
 	expectStopped(t, stopped, "shared encoder kept running after the final viewer left")
 }
 
-func TestNewViewerWaitsForAStoppingWriterAndStartsAgain(t *testing.T) {
+func TestStoppingWriterIsNeitherJoinedNorContinued(t *testing.T) {
 	r := testRegistry(t, 1<<30)
 	files := r.window("window")
 	exit := make(chan struct{})
-	if err := r.watch(context.Background(), "a", laneVideo, files, func(ctx context.Context) error {
+	if _, err := r.open(context.Background(), "a", laneVideo, files, func(ctx context.Context) error {
 		publish(t, files, "")
 		<-ctx.Done()
 		<-exit // still flushing while the next viewer arrives
@@ -159,30 +169,56 @@ func TestNewViewerWaitsForAStoppingWriterAndStartsAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.cancel("a")
-	var restarted atomic.Bool
-	joined := make(chan error, 1)
+	opened := make(chan error, 1)
 	go func() {
-		_, err := r.join(context.Background(), "b", laneVideo, files, func(ctx context.Context) error {
-			restarted.Store(true)
-			<-ctx.Done()
-			return ctx.Err()
+		_, err := r.open(context.Background(), "b", laneVideo, files, func(context.Context) error {
+			t.Error("another writer took over a partial window")
+			return nil
 		})
-		joined <- err
+		opened <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
-	if restarted.Load() {
-		t.Fatal("two writers owned the same window")
+	select {
+	case err := <-opened:
+		t.Fatalf("the window was judged while its writer was changing it: %v", err)
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(exit)
-	if err := <-joined; err != nil {
-		t.Fatal(err)
+	if err := <-opened; !errors.Is(err, ErrWindowExpired) {
+		t.Fatalf("a partial window was not retired: %v", err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for !restarted.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !restarted.Load() {
-		t.Fatal("the new viewer never got a writer")
+	startWriter(t, r, "b", laneVideo, "window")
+}
+
+func TestThumbnailsContinueWhenTheSourceChanges(t *testing.T) {
+	r := testRegistry(t, 1<<30)
+	video := startWriter(t, r, "viewer", laneVideo, "video")
+	thumbnails := make(chan struct{})
+	r.follow("viewer", lanePreview, "thumbnails", func(ctx context.Context) error {
+		<-ctx.Done()
+		close(thumbnails)
+		return ctx.Err()
+	})
+	r.cancelLanes("viewer", laneVideo, laneAudio)
+	expectStopped(t, video, "the previous source kept its encoder")
+	expectRunning(t, thumbnails, "a source change stopped the thumbnails")
+	r.cancel("viewer")
+	expectStopped(t, thumbnails, "closing the player left its thumbnails running")
+}
+
+func TestWaitingForASlowStartKeepsTheLease(t *testing.T) {
+	r := testRegistry(t, 1<<30)
+	r.idle = 90 * time.Millisecond
+	files := r.window("window")
+	if _, err := r.open(context.Background(), "receiver", laneVideo, files, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+			publish(t, files, "")
+			return nil
+		}
+	}); err != nil {
+		t.Fatalf("a slow encoder was abandoned while somebody waited for it: %v", err)
 	}
 }
 
@@ -207,7 +243,7 @@ func TestWatchedWindowsAreNotEvicted(t *testing.T) {
 	exists := func(key string) bool { return fileExists(r.window(key).playlist) }
 	for _, key := range []string{"first", "second", "third"} {
 		publish(t, r.window(key), "#EXT-X-ENDLIST\n")
-		r.watchComplete("viewer", laneVideo, key)
+		openComplete(t, r, "viewer", key)
 	}
 	r.evict()
 	if exists("first") {
@@ -228,25 +264,12 @@ func TestWatchedWindowsAreNotEvicted(t *testing.T) {
 	}
 }
 
-func TestOnlyAbandonedPartialWindowsAreRetired(t *testing.T) {
-	r := testRegistry(t, 1<<30)
-	publish(t, r.window("partial"), "")
-	publish(t, r.window("complete"), "#EXT-X-ENDLIST\n")
-	startWriter(t, r, "viewer", laneVideo, "active")
-	if !r.retireInterrupted(r.window("partial")) || fileExists(r.window("partial").dir) {
-		t.Fatal("interrupted window would be continued by another writer")
-	}
-	if r.retireInterrupted(r.window("complete")) || r.retireInterrupted(r.window("active")) {
-		t.Fatal("a usable window was discarded")
-	}
-}
-
 func TestWaitForFileReportsWhyTheFileNeverCame(t *testing.T) {
 	r := testRegistry(t, 1<<30)
 	want := errors.New("ffmpeg stopped")
 	files := r.window("window")
 	fail := make(chan struct{})
-	if err := r.watch(context.Background(), "viewer", laneVideo, files, func(context.Context) error {
+	if _, err := r.open(context.Background(), "viewer", laneVideo, files, func(context.Context) error {
 		publish(t, files, "")
 		<-fail
 		return want
@@ -255,7 +278,7 @@ func TestWaitForFileReportsWhyTheFileNeverCame(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := r.waitForFile(context.Background(), "window", filepath.Join(files.dir, "segment-00001.ts"))
+		_, err := r.waitForFile(context.Background(), "viewer", "window", filepath.Join(files.dir, "segment-00001.ts"))
 		result <- err
 	}()
 	time.Sleep(30 * time.Millisecond)

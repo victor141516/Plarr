@@ -263,8 +263,8 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
       fail("Playback failed.", details);
       return;
     }
-    decision.value = `This browser could not decode the stream (${details}); continuing with ${alternative}.`;
     reviseChoice();
+    decision.value = `This browser could not decode the stream (${details}); continuing with ${alternative}.`;
     if (
       deliveryOf(mode.value) === "original" &&
       !capabilities.originalAvailable.value
@@ -375,7 +375,11 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
 
   /** Applies an audio change. Returns false when the element has to do it. */
   function switchAudio(trackPosition: number): boolean {
-    if (mode.value === "original-direct") return false;
+    if (
+      mode.value === "original-direct" &&
+      capabilities.originalMode.value === "original-direct"
+    )
+      return false;
     if (mode.value === "adaptive" && timeline.pending.value === undefined)
       engine?.useAudio(trackPosition);
     else reopen();

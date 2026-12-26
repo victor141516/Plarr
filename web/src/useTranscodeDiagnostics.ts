@@ -118,5 +118,5 @@ export function useTranscodeDiagnostics(options: TranscodeDiagnosticsOptions) {
   });
   onScopeDispose(stop);
 
-  return { diagnostics, error, refresh };
+  return { diagnostics, error };
 }

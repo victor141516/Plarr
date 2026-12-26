@@ -52,7 +52,7 @@ func (s *Server) openPlayback(w http.ResponseWriter, r *http.Request, master boo
 		return playback{}, false
 	}
 	p := parsePlayback(query, file, source)
-	if master && s.generations.switchSource(session, generation, s.Transcode.CancelSession) != nil {
+	if master && s.generations.switchSource(session, generation, s.Transcode.StopPlayback) != nil {
 		staleGeneration.write(w)
 		return playback{}, false
 	}

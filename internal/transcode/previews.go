@@ -51,7 +51,7 @@ func (m *Manager) StartTimelinePreviewBatch(path string, duration float64, depth
 }
 
 func (m *Manager) CancelTimelinePreviewBatch(session string) {
-	m.jobs.cancelLane(session, lanePreview)
+	m.jobs.cancelLanes(session, lanePreview)
 }
 
 // PreviewFrame returns one thumbnail, taking it from the running batch when
@@ -86,7 +86,7 @@ func (p *previews) canUseCUDA(strategy, path string) bool {
 func (p *previews) frame(ctx context.Context, path string, second float64) (string, error) {
 	target := p.target(path, second)
 	if !fileExists(target) {
-		_, err := p.jobs.waitForFile(ctx, previewBatchKey(path), target)
+		_, err := p.jobs.waitForFile(ctx, "", previewBatchKey(path), target)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -252,7 +252,7 @@ func previewBatchArgs(manifest, outputPattern string, frameCount int, cuda bool)
 	args = append(args,
 		"-f", "concat", "-safe", "0", "-segment_time_metadata", "1",
 		"-i", manifest,
-		"-map", "0:v:0",
+		"-map", "0:V:0",
 	)
 	filter := "select=concatdec_select,scale=-2:80:flags=fast_bilinear,format=yuvj420p,fps=1"
 	if cuda {

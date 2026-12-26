@@ -216,17 +216,7 @@ func (m *Manager) Playlist(ctx context.Context, session string, w Window) (strin
 		session = "window:" + files.key
 	}
 	trace := m.traces.begin(session, files.key, w.summary())
-	if files.state() == windowComplete {
-		m.jobs.watchComplete(session, w.lane(), files.key)
-		trace.cached()
-		now := time.Now()
-		_ = os.Chtimes(files.playlist, now, now)
-		return files.playlist, nil
-	}
-	if m.jobs.retireInterrupted(files) {
-		return "", ErrWindowExpired
-	}
-	err := m.jobs.watch(ctx, session, w.lane(), files, func(jobCtx context.Context) error {
+	complete, err := m.jobs.open(ctx, session, w.lane(), files, func(jobCtx context.Context) error {
 		if err := files.reset(); err != nil {
 			return err
 		}
@@ -242,6 +232,12 @@ func (m *Manager) Playlist(ctx context.Context, session string, w Window) (strin
 	if err != nil {
 		return "", err
 	}
+	if complete {
+		trace.cached()
+		now := time.Now()
+		_ = os.Chtimes(files.playlist, now, now)
+		return files.playlist, nil
+	}
 	trace.active()
 	return files.playlist, nil
 }
@@ -255,31 +251,29 @@ func (m *Manager) Segment(ctx context.Context, session string, w Window, name st
 	}
 	release = m.cache.Acquire(files.key)
 	path = filepath.Join(files.dir, name)
-	if err := m.ensureSegment(ctx, session, w, files, path); err != nil {
+	if err := m.ensureSegment(ctx, session, files, path); err != nil {
 		release()
 		return "", nil, err
 	}
 	return path, release, nil
 }
 
-func (m *Manager) ensureSegment(ctx context.Context, session string, w Window, files windowFiles, path string) error {
+// ensureSegment only waits for a running writer. Starting one is up to the
+// playlist: a late request for a window that the session has left must not
+// bring the session back to it.
+func (m *Manager) ensureSegment(ctx context.Context, session string, files windowFiles, path string) error {
 	if fileExists(path) {
 		return nil
 	}
-	if files.state() == windowComplete {
+	writing, err := m.jobs.waitForFile(ctx, session, files.key, path)
+	switch {
+	case writing && !errors.Is(err, errNothingProduced):
+		return err
+	case fileExists(path): // published while looking for the writer
+		return nil
+	case files.state() == windowComplete:
 		return ErrNoSuchSegment
+	default:
+		return ErrWindowExpired
 	}
-	// A late request for a window that the session has left must not bring the
-	// session back to it, so a running writer is only waited for.
-	writing, err := m.jobs.waitForFile(ctx, files.key, path)
-	if !writing {
-		if _, err := m.Playlist(ctx, session, w); err != nil {
-			return err
-		}
-		_, err = m.jobs.waitForFile(ctx, files.key, path)
-	}
-	if err == nil && !fileExists(path) || errors.Is(err, errNothingProduced) {
-		return ErrNoSuchSegment
-	}
-	return err
 }

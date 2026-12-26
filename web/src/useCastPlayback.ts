@@ -254,8 +254,6 @@ export function useCastPlayback(options: CastPlaybackOptions) {
   });
 
   return {
-    active: readonly(active),
-    availability: readonly(availability),
     available,
     connected,
     deviceName: readonly(deviceName),

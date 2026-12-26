@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -123,11 +124,13 @@ func (r *registry) endSessionLocked(session string) {
 	}
 }
 
-// cancelLane stops the session's work in one lane.
-func (r *registry) cancelLane(session string, only lane) {
+// cancelLanes stops the session's work in some lanes.
+func (r *registry) cancelLanes(session string, lanes ...lane) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.leaveLaneLocked(session, only, "")
+	for _, only := range lanes {
+		r.leaveLaneLocked(session, only, "")
+	}
 }
 
 func (r *registry) leaveLaneLocked(session string, only lane, exceptKey string) {
@@ -174,14 +177,6 @@ func (r *registry) pinLocked(session string, in lane, key string) {
 	l.pins = append(l.pins, windowPin{lane: in, key: key, release: r.cache.Acquire(key)})
 }
 
-// watchComplete makes the session follow a window that no longer needs a writer.
-func (r *registry) watchComplete(session string, in lane, key string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.leaveLaneLocked(session, in, key)
-	r.pinLocked(session, in, key)
-}
-
 // startLocked runs work in the background. Its context deliberately outlives
 // the request: only its viewers can stop it.
 func (r *registry) startLocked(key string, in lane, work func(context.Context) error) *job {
@@ -202,14 +197,62 @@ func (r *registry) startLocked(key string, in lane, work func(context.Context) e
 	return j
 }
 
-// watch makes the session follow a window, starting its writer when needed, and
-// returns once the window is playable. The writer keeps going afterwards.
-func (r *registry) watch(ctx context.Context, session string, in lane, files windowFiles, write func(context.Context) error) error {
+// open makes the session follow a window and returns once it is playable,
+// starting its writer when nobody has written it yet. The writer keeps going
+// afterwards. It reports whether the window was already complete.
+func (r *registry) open(ctx context.Context, session string, in lane, files windowFiles, write func(context.Context) error) (complete bool, err error) {
 	j, err := r.join(ctx, session, in, files, write)
-	if err != nil {
-		return err
+	if j == nil || err != nil {
+		return err == nil, err
 	}
-	return r.waitUntil(ctx, j, func() bool { return files.state() != windowEmpty })
+	return false, r.waitUntil(ctx, session, j, func() bool { return files.state() != windowEmpty })
+}
+
+// join returns the writer that the session now follows, or nil if the window is
+// complete. The state on disk only means something while no writer is changing
+// it, so both are looked at under one lock.
+func (r *registry) join(ctx context.Context, session string, in lane, files windowFiles, write func(context.Context) error) (*job, error) {
+	for {
+		r.mu.Lock()
+		j := r.running[files.key]
+		if j != nil && j.stopping {
+			r.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-j.done:
+				continue
+			}
+		}
+		defer r.mu.Unlock()
+		r.leaveLaneLocked(session, in, files.key)
+		r.pinLocked(session, in, files.key)
+		if j == nil {
+			switch files.state() {
+			case windowComplete:
+				return nil, nil
+			case windowPlayable:
+				return nil, r.retireLocked(files)
+			}
+			j = r.startLocked(files.key, in, write)
+		}
+		j.viewers[session] = struct{}{}
+		return j, nil
+	}
+}
+
+// retireLocked discards a partial window that nobody is writing any more.
+// Another writer could not continue it: it would begin at a different source
+// keyframe and replace the init segment of fragments already delivered.
+func (r *registry) retireLocked(files windowFiles) error {
+	// Deleting a long window takes a while. Renaming it is enough to retire it,
+	// so the registry stays available meanwhile.
+	retired := files.dir + ".retired-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := os.Rename(files.dir, retired); err != nil {
+		return fmt.Errorf("retire interrupted window: %w", err)
+	}
+	go os.RemoveAll(retired)
+	return ErrWindowExpired
 }
 
 // follow makes the session share background work without waiting for it.
@@ -226,41 +269,18 @@ func (r *registry) follow(session string, in lane, key string, work func(context
 	}
 }
 
-func (r *registry) join(ctx context.Context, session string, in lane, files windowFiles, write func(context.Context) error) (*job, error) {
-	for {
-		r.mu.Lock()
-		r.leaveLaneLocked(session, in, files.key)
-		j := r.running[files.key]
-		if j != nil && j.stopping {
-			// The previous writer is exiting and leaves a partial window. Wait
-			// until it is gone, then start over.
-			r.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-j.done:
-				continue
-			}
-		}
-		if j == nil {
-			j = r.startLocked(files.key, in, write)
-		}
-		j.viewers[session] = struct{}{}
-		r.pinLocked(session, in, files.key)
-		r.mu.Unlock()
-		return j, nil
-	}
-}
-
 var errNothingProduced = errors.New("generation finished without the expected output")
 
 // ErrInterrupted means that the work was stopped because its viewers left while
 // this request was still waiting for it.
 var ErrInterrupted = errors.New("generation was interrupted")
 
-func (r *registry) waitUntil(ctx context.Context, j *job, ready func() bool) error {
+// waitUntil waits for the output of a job. Somebody who waits is watching, so
+// the lease of the session cannot expire meanwhile.
+func (r *registry) waitUntil(ctx context.Context, session string, j *job, ready func() bool) error {
 	ticker := time.NewTicker(publishPoll)
 	defer ticker.Stop()
+	renewed := time.Now()
 	for {
 		if ready() {
 			return nil
@@ -280,6 +300,10 @@ func (r *registry) waitUntil(ctx context.Context, j *job, ready func() bool) err
 			}
 			return errNothingProduced
 		case <-ticker.C:
+			if time.Since(renewed) > r.idle/3 {
+				r.touch(session)
+				renewed = time.Now()
+			}
 		}
 	}
 }
@@ -292,32 +316,12 @@ func (r *registry) find(key string) *job {
 
 // waitForFile waits for a file that the job for key should publish. It reports
 // whether there was such a job; without one, nobody is going to write the file.
-func (r *registry) waitForFile(ctx context.Context, key, path string) (writing bool, err error) {
+func (r *registry) waitForFile(ctx context.Context, session, key, path string) (writing bool, err error) {
 	j := r.find(key)
 	if j == nil {
 		return false, nil
 	}
-	return true, r.waitUntil(ctx, j, func() bool { return fileExists(path) })
-}
-
-// retireInterrupted discards a partial window that nobody is writing any more.
-// Another writer could not continue it: it would begin at a different source
-// keyframe and replace the init segment of fragments already delivered.
-func (r *registry) retireInterrupted(files windowFiles) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running[files.key] != nil || files.state() != windowPlayable {
-		return false
-	}
-	// Deleting a long window takes a while. Renaming it is enough to retire it,
-	// so the registry stays available meanwhile.
-	retired := files.dir + ".retired-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := os.Rename(files.dir, retired); err != nil {
-		r.log.Warn("interrupted HLS window could not be retired", "operation", "hls.retire", "cacheKey", files.key, "error", err)
-		return false
-	}
-	go os.RemoveAll(retired)
-	return true
+	return true, r.waitUntil(ctx, session, j, func() bool { return fileExists(path) })
 }
 
 // close stops every job and waits until their processes are gone.

@@ -122,18 +122,15 @@ export class BrowserCastAdapter implements CastAdapter {
     metadata.title = request.title;
     media.metadata = metadata;
     media.tracks = request.tracks.map((source) => {
-      const type =
-        source.type === "audio"
-          ? global.chrome.cast.media.TrackType.AUDIO
-          : global.chrome.cast.media.TrackType.TEXT;
-      const track = new global.chrome.cast.media.Track(source.id, type);
+      const track = new global.chrome.cast.media.Track(
+        source.id,
+        global.chrome.cast.media.TrackType.TEXT,
+      );
       track.name = source.name;
       track.language = source.language;
       if (source.contentId) track.trackContentId = source.contentId;
       if (source.contentType) track.trackContentType = source.contentType;
-      if (source.type === "text") {
-        track.subtype = global.chrome.cast.media.TextTrackType.SUBTITLES;
-      }
+      track.subtype = global.chrome.cast.media.TextTrackType.SUBTITLES;
       return track;
     });
     const load = new global.chrome.cast.media.LoadRequest(media);

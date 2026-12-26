@@ -33,6 +33,7 @@ export function usePlaybackCapabilities(options: {
     adaptive: false,
     nativeHLS: false,
     mp3File: false,
+    audioTracks: false,
   });
   const mp3FallbackReason = shallowRef("");
   const originalRejected = shallowRef(false);
@@ -48,6 +49,8 @@ export function usePlaybackCapabilities(options: {
       adaptive: element.canPlayType('video/mp4; codecs="avc1.42E01E"') !== "",
       nativeHLS: element.canPlayType("application/vnd.apple.mpegurl") !== "",
       mp3File: element.canPlayType("audio/mpeg") !== "",
+      audioTracks:
+        (element as { audioTracks?: unknown }).audioTracks !== undefined,
     };
   }
 
@@ -73,7 +76,16 @@ export function usePlaybackCapabilities(options: {
       !codec ||
       ["aac", "opus", "vorbis"].includes(codec) ||
       (codec === "mp3" && !mp3Rejected.value && browser.value.mp3File);
-    return !!options.probe.value?.directPlayCandidate && audio && browser.value.video;
+    // Most browsers play the first audio track of a file and offer no other.
+    const reachable =
+      browser.value.audioTracks ||
+      options.selectedAudio.value?.index === options.probe.value?.audio?.[0]?.index;
+    return (
+      !!options.probe.value?.directPlayCandidate &&
+      audio &&
+      reachable &&
+      browser.value.video
+    );
   });
   const canRemux = computed(
     () => !!options.probe.value?.remuxCandidate && browser.value.video,

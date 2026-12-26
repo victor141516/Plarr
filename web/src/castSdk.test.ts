@@ -131,7 +131,6 @@ describe("BrowserCastAdapter", () => {
       tracks: [
         {
           id: 100_007,
-          type: "text",
           contentId: "https://plarr.example/media/subtitles/7.vtt",
           contentType: "text/vtt",
           name: "Spanish",

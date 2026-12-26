@@ -210,6 +210,11 @@ func TestLateSegmentRequestDoesNotBringTheSessionBack(t *testing.T) {
 	if j := m.jobs.find(m.files(current).key); j == nil || j.stopping {
 		t.Fatal("a late request stopped the encoder of the current window")
 	}
+	m.CancelSession("another")
+	waitIdle(t, m, left)
+	if _, _, err := m.Segment(context.Background(), "viewer", left, "segment-00007.ts"); !errors.Is(err, ErrWindowExpired) {
+		t.Fatalf("a segment without a writer returned %v", err)
+	}
 }
 
 func TestWindowOnlyServesTheFilesItWrites(t *testing.T) {

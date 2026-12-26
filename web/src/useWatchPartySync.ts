@@ -47,7 +47,9 @@ export function useWatchPartySync(
 
   /** Plays, or asks the viewer to click when the browser requires it. */
   function play(element: HTMLVideoElement): void {
-    element.play()?.catch(() => {
+    element.play()?.catch((error: unknown) => {
+      // Pausing or reopening also interrupts play(), which needs no click.
+      if ((error as DOMException)?.name !== "NotAllowedError") return;
       needsGesture.value = true;
       send({ type: "buffering" });
     });

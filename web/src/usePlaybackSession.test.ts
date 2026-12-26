@@ -185,6 +185,29 @@ describe("audio the browser discards", () => {
   });
 });
 
+describe("capabilities", () => {
+  it("plays a file directly only when the chosen audio is reachable", () => {
+    const element = document.createElement("video");
+    vi.spyOn(element, "canPlayType").mockReturnValue("probably");
+    Object.defineProperty(element, "audioTracks", { value: undefined });
+    const tracks = [track("aac"), { ...track("aac"), index: 2 }];
+    const selectedAudio = shallowRef<PlayerTrack>(tracks[0]!);
+    const capabilities = usePlaybackCapabilities({
+      probe: shallowRef({
+        directPlayCandidate: true,
+        remuxCandidate: true,
+        video: { index: 0, codec_type: "video", codec_name: "vp8" },
+        audio: tracks,
+      } as unknown as PlayerProbe),
+      selectedAudio,
+    });
+    capabilities.detect(element);
+    expect(capabilities.originalMode.value).toBe("original-direct");
+    selectedAudio.value = tracks[1]!;
+    expect(capabilities.originalMode.value).toBe("original-remux");
+  });
+});
+
 describe("opening another source", () => {
   it("goes to the latest position when seeks follow each other", () => {
     const { session, timeline } = player();

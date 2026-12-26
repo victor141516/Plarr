@@ -106,7 +106,15 @@ describe("following a room", () => {
 
   it("asks for a click when the browser refuses to play", async () => {
     const { play, sync } = await viewer();
-    play.mockImplementationOnce(() => Promise.reject(new Error("gesture")));
+    play.mockImplementationOnce(() =>
+      Promise.reject(new DOMException("interrupted", "AbortError")),
+    );
+    room.onState(state());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sync.needsGesture.value).toBe(false);
+    play.mockImplementationOnce(() =>
+      Promise.reject(new DOMException("click first", "NotAllowedError")),
+    );
     room.onState(state());
     await vi.advanceTimersByTimeAsync(0);
     expect(sync.needsGesture.value).toBe(true);

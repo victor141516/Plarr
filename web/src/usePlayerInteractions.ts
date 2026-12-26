@@ -84,7 +84,10 @@ export function usePlayerInteractions(options: Options) {
 
   function applyPlaybackRate(value: number): void {
     const element = options.video.value;
-    if (element) element.playbackRate = value;
+    if (!element) return;
+    element.playbackRate = value;
+    // Opening another source returns the element to its default rate.
+    element.defaultPlaybackRate = value;
   }
 
   function setPlaybackRate(value: number): void {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,9 +38,16 @@ func main() {
 		Log:               log,
 	})
 	app := &server.Server{Config: cfg, Media: media.Resolver{Root: cfg.MediaRoot}, Probe: probe.New(cfg.FFprobePath), Transcode: transcoder, Log: log}
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		// Stopping ends the requests that hold an FFmpeg process, too.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 	failed := false
 	go func() {
 		defer stop()

@@ -165,6 +165,5 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
     selectSubtitle,
     subtitle,
     subtitleTracks,
-    subtitlesEnabled,
   };
 }
