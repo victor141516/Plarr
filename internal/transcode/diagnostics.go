@@ -2,18 +2,32 @@ package transcode
 
 import (
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
 
 const maxPlaybackDiagnosticSessions = 64
 
+type AttemptStatus string
+
+const (
+	attemptRunning   AttemptStatus = "running"
+	attemptActive    AttemptStatus = "active" // delivering while it encodes
+	attemptSucceeded AttemptStatus = "succeeded"
+	attemptFailed    AttemptStatus = "failed"
+	attemptSkipped   AttemptStatus = "skipped"
+	attemptCanceled  AttemptStatus = "canceled"
+)
+
 type StrategyAttempt struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Name   string        `json:"name"`
+	Status AttemptStatus `json:"status"`
+	Error  string        `json:"error,omitempty"`
 }
 
+// PlaybackStrategyDiagnostics tells the player's diagnostics panel how its
+// video is produced.
 type PlaybackStrategyDiagnostics struct {
 	Rendition string            `json:"rendition,omitempty"`
 	Height    int               `json:"height,omitempty"`
@@ -23,140 +37,125 @@ type PlaybackStrategyDiagnostics struct {
 	Selected  string            `json:"selected,omitempty"`
 }
 
-type playbackStrategyTrace struct {
+// strategyTraces keeps the latest trace of each session.
+type strategyTraces struct {
+	mu        sync.Mutex
+	bySession map[string]*strategyTrace
+}
+
+func newStrategyTraces() *strategyTraces {
+	return &strategyTraces{bySession: map[string]*strategyTrace{}}
+}
+
+// strategyTrace records one window's encode. A job that has been replaced keeps
+// writing to its own trace, which nobody reads any more. A nil trace ignores
+// everything, for work that has no diagnostics.
+type strategyTrace struct {
+	owner     *strategyTraces
 	key       string
 	updatedAt time.Time
 	value     PlaybackStrategyDiagnostics
 }
 
-func (m *Manager) beginVideoDiagnostics(session, key, rendition string, height int, color ColorMode, sourceHDR bool) {
-	if session == "" {
-		return
+// begin returns the trace of a window, continuing it if the session already
+// follows that window.
+func (t *strategyTraces) begin(session, key string, summary *PlaybackStrategyDiagnostics) *strategyTrace {
+	if summary == nil {
+		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.strategyDiagnostics == nil {
-		m.strategyDiagnostics = map[string]*playbackStrategyTrace{}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if current := t.bySession[session]; current != nil && current.key == key {
+		current.updatedAt = time.Now()
+		return current
 	}
-	if existing := m.strategyDiagnostics[session]; existing != nil && existing.key == key {
-		existing.updatedAt = time.Now()
-		return
+	if len(t.bySession) >= maxPlaybackDiagnosticSessions {
+		t.dropOldestLocked()
 	}
-	if len(m.strategyDiagnostics) >= maxPlaybackDiagnosticSessions {
-		oldestSession := ""
-		var oldest time.Time
-		for candidate, trace := range m.strategyDiagnostics {
-			if oldestSession == "" || trace.updatedAt.Before(oldest) {
-				oldestSession = candidate
-				oldest = trace.updatedAt
-			}
-		}
-		delete(m.strategyDiagnostics, oldestSession)
-	}
-	m.strategyDiagnostics[session] = &playbackStrategyTrace{
-		key:       key,
-		updatedAt: time.Now(),
-		value: PlaybackStrategyDiagnostics{
-			Rendition: rendition,
-			Height:    height,
-			Color:     color,
-			SourceHDR: sourceHDR,
-			Attempts:  []StrategyAttempt{},
-		},
-	}
+	trace := &strategyTrace{owner: t, key: key, updatedAt: time.Now(), value: *summary}
+	t.bySession[session] = trace
+	return trace
 }
 
-func (m *Manager) recordVideoStrategy(session, key, name, status, failure string) {
-	if session == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	trace := m.strategyDiagnostics[session]
-	if trace == nil || trace.key != key {
-		return
-	}
-	trace.updatedAt = time.Now()
-	trace.value.Attempts = append(trace.value.Attempts, StrategyAttempt{
-		Name:   name,
-		Status: status,
-		Error:  failure,
-	})
-}
-
-func (m *Manager) updateVideoStrategy(session, key, name, status, failure string, selected bool) {
-	if session == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	trace := m.strategyDiagnostics[session]
-	if trace == nil || trace.key != key {
-		return
-	}
-	trace.updatedAt = time.Now()
-	for index := len(trace.value.Attempts) - 1; index >= 0; index-- {
-		attempt := &trace.value.Attempts[index]
-		if attempt.Name == name && (attempt.Status == "running" || attempt.Status == "active") {
-			attempt.Status = status
-			attempt.Error = failure
-			if selected {
-				trace.value.Selected = name
-			}
-			return
+func (t *strategyTraces) dropOldestLocked() {
+	oldest := ""
+	for session, trace := range t.bySession {
+		if oldest == "" || trace.updatedAt.Before(t.bySession[oldest].updatedAt) {
+			oldest = session
 		}
 	}
+	delete(t.bySession, oldest)
 }
 
-func (m *Manager) markVideoStrategyActive(session, key string) {
-	if session == "" {
-		return
+func (t *strategyTraces) snapshot(session string) PlaybackStrategyDiagnostics {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	result := PlaybackStrategyDiagnostics{}
+	if trace := t.bySession[session]; trace != nil {
+		result = trace.value
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	trace := m.strategyDiagnostics[session]
-	if trace == nil || trace.key != key {
-		return
-	}
-	for index := len(trace.value.Attempts) - 1; index >= 0; index-- {
-		attempt := &trace.value.Attempts[index]
-		if attempt.Status == "running" || attempt.Status == "active" {
-			attempt.Status = "active"
-			trace.value.Selected = attempt.Name
-			trace.updatedAt = time.Now()
-			return
-		}
-	}
-}
-
-func (m *Manager) markVideoCacheSelected(session, key string) {
-	if session == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	trace := m.strategyDiagnostics[session]
-	if trace == nil || trace.key != key || trace.value.Selected == "hls-cache" {
-		return
-	}
-	trace.value.Attempts = append(trace.value.Attempts, StrategyAttempt{
-		Name:   "hls-cache",
-		Status: "succeeded",
-	})
-	trace.value.Selected = "hls-cache"
-	trace.updatedAt = time.Now()
-}
-
-func (m *Manager) StrategyDiagnostics(session string) PlaybackStrategyDiagnostics {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	trace := m.strategyDiagnostics[session]
-	if trace == nil {
-		return PlaybackStrategyDiagnostics{Attempts: []StrategyAttempt{}}
-	}
-	result := trace.value
-	result.Attempts = append([]StrategyAttempt(nil), trace.value.Attempts...)
+	result.Attempts = append([]StrategyAttempt{}, result.Attempts...)
 	return result
+}
+
+func (t *strategyTrace) update(change func(*PlaybackStrategyDiagnostics)) {
+	if t == nil {
+		return
+	}
+	t.owner.mu.Lock()
+	defer t.owner.mu.Unlock()
+	t.updatedAt = time.Now()
+	change(&t.value)
+}
+
+func (t *strategyTrace) add(attempt StrategyAttempt) {
+	t.update(func(d *PlaybackStrategyDiagnostics) { d.Attempts = append(d.Attempts, attempt) })
+}
+
+// settle changes the attempt in progress. Several viewers can share an encode,
+// so a trace may not contain the attempt that is being reported.
+func (t *strategyTrace) settle(status AttemptStatus, failure string, selected bool) {
+	t.update(func(d *PlaybackStrategyDiagnostics) {
+		if len(d.Attempts) == 0 {
+			return
+		}
+		last := &d.Attempts[len(d.Attempts)-1]
+		if last.Status != attemptRunning && last.Status != attemptActive {
+			return
+		}
+		last.Status, last.Error = status, failure
+		if selected {
+			d.Selected = last.Name
+		}
+	})
+}
+
+func (t *strategyTrace) started(name string) {
+	t.add(StrategyAttempt{Name: name, Status: attemptRunning})
+}
+
+func (t *strategyTrace) skipped(name string) {
+	t.add(StrategyAttempt{Name: name, Status: attemptSkipped, Error: "Unavailable after an earlier runtime failure."})
+}
+
+func (t *strategyTrace) active()    { t.settle(attemptActive, "", true) }
+func (t *strategyTrace) succeeded() { t.settle(attemptSucceeded, "", true) }
+func (t *strategyTrace) canceled() {
+	t.settle(attemptCanceled, "Playback changed or closed.", false)
+}
+func (t *strategyTrace) failed(err error) {
+	t.settle(attemptFailed, strategyErrorSummary(err), false)
+}
+
+// cached records that a finished window was reused.
+func (t *strategyTrace) cached() {
+	const name = "hls-cache"
+	t.update(func(d *PlaybackStrategyDiagnostics) {
+		if d.Selected != name {
+			d.Attempts = append(d.Attempts, StrategyAttempt{Name: name, Status: attemptSucceeded})
+			d.Selected = name
+		}
+	})
 }
 
 func strategyErrorSummary(err error) string {

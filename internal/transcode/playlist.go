@@ -1,0 +1,65 @@
+package transcode
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	transportSuffix = ".ts"
+	fragmentSuffix  = ".m4s"
+	aacSuffix       = ".aac"
+	initSegmentName = "init.mp4"
+)
+
+// windowFiles locates one HLS window in the cache.
+type windowFiles struct {
+	key      string
+	dir      string
+	playlist string
+	suffix   string
+}
+
+func newWindowFiles(root, key, suffix string) windowFiles {
+	dir := filepath.Join(root, key)
+	return windowFiles{key: key, dir: dir, playlist: filepath.Join(dir, "index.m3u8"), suffix: suffix}
+}
+
+type windowState int
+
+const (
+	windowEmpty    windowState = iota
+	windowPlayable             // at least one segment is published
+	windowComplete             // the window reaches the end of the media
+)
+
+func (f windowFiles) state() windowState {
+	contents, err := os.ReadFile(f.playlist)
+	if err != nil {
+		return windowEmpty
+	}
+	playlist := string(contents)
+	switch {
+	case !strings.Contains(playlist, f.suffix):
+		return windowEmpty
+	case strings.Contains(playlist, "#EXT-X-ENDLIST"):
+		return windowComplete
+	default:
+		return windowPlayable
+	}
+}
+
+// reset leaves an empty directory for a new writer.
+func (f windowFiles) reset() error {
+	if err := os.RemoveAll(f.dir); err != nil {
+		return err
+	}
+	return os.MkdirAll(f.dir, 0o750)
+}
+
+// canContain rejects names that the writer of this window never produces, which
+// a request would otherwise wait for until the end of the media.
+func (f windowFiles) canContain(name string) bool {
+	return strings.HasSuffix(name, f.suffix) || (f.suffix == fragmentSuffix && name == initSegmentName)
+}

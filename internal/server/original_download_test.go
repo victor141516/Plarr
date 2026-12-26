@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/victor141516/Plarr/internal/media"
-	"github.com/victor141516/Plarr/internal/transcode"
 )
 
 func originalDownloadTestServer(t *testing.T, name string, contents []byte) (*Server, string) {
@@ -23,7 +22,7 @@ func originalDownloadTestServer(t *testing.T, name string, contents []byte) (*Se
 	}
 	return &Server{
 		Media:     media.Resolver{Root: root},
-		Transcode: &transcode.Manager{},
+		Transcode: testTranscoder(t),
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, media.Encode(name)
 }

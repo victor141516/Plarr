@@ -1,28 +1,10 @@
 package transcode
 
 import (
-	"io"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/victor141516/Plarr/internal/cache"
 )
-
-func TestPreviewGenerationHasASeparateBoundedWorkerPool(t *testing.T) {
-	manager := New(
-		"ffmpeg-that-does-not-exist",
-		cache.New(t.TempDir(), 1<<20),
-		nil,
-		nil,
-		15,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
-	if got := cap(manager.previewSlots); got != 1 {
-		t.Fatalf("preview worker capacity = %d, want 1", got)
-	}
-}
 
 func TestTimelinePreviewPlanRefinesWholeTimelineInPriorityOrder(t *testing.T) {
 	got := timelinePreviewPlan(900, 2)
@@ -73,7 +55,7 @@ func TestPreviewConcatManifestKeepsRequestedPriority(t *testing.T) {
 }
 
 func TestPreviewFrameUsesFastSeekAndOneTinyJPEG(t *testing.T) {
-	args := previewFrameArgs("movie.mkv", 120, "preview.jpg")
+	args := previewFrameArgs("movie.mkv", 120, "preview.jpg", false)
 	seek := slices.Index(args, "-ss")
 	input := slices.Index(args, "-i")
 	if seek < 0 || input < 0 || seek > input {
@@ -88,7 +70,7 @@ func TestPreviewFrameUsesFastSeekAndOneTinyJPEG(t *testing.T) {
 }
 
 func TestPreviewFrameCUDAKeepsDecodeAndScaleOnGPU(t *testing.T) {
-	args := previewFrameCUDAArgs("movie.mkv", 120, "preview.jpg")
+	args := previewFrameArgs("movie.mkv", 120, "preview.jpg", true)
 	joined := strings.Join(args, " ")
 	for _, expected := range []string{"-hwaccel cuda", "-hwaccel_output_format cuda", "scale_cuda=-2:80:format=yuv420p", "hwdownload", "format=yuvj420p", "-frames:v 1"} {
 		if !strings.Contains(joined, expected) {

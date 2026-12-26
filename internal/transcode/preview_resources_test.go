@@ -40,9 +40,9 @@ func TestCPUSetCapacityCountsRanges(t *testing.T) {
 }
 
 func TestPreviewCommandAppliesCPUAndIOBudget(t *testing.T) {
-	manager := &Manager{
-		FFmpeg: "ffmpeg",
-		previewResources: previewResources{
+	p := &previews{
+		binary: "ffmpeg",
+		resources: previewResources{
 			assignedCPUs:     4,
 			limit:            60,
 			limiterAvailable: true,
@@ -52,7 +52,7 @@ func TestPreviewCommandAppliesCPUAndIOBudget(t *testing.T) {
 			cpuList:          "0",
 		},
 	}
-	cmd := manager.previewCommand(context.Background(), []string{"-i", "movie.mkv"})
+	cmd := p.command(context.Background(), []string{"-i", "movie.mkv"})
 	want := []string{
 		"nice", "-n", "19", "ionice", "-c", "3", "taskset",
 		"--cpu-list", "0", "ffmpeg", "-i", "movie.mkv",

@@ -188,25 +188,25 @@ func formatCPUList(cpus []int) string {
 	return strings.Join(parts, ",")
 }
 
-func (m *Manager) previewCommand(ctx context.Context, args []string) *exec.Cmd {
-	if !m.previewResources.limiterAvailable {
-		cmd := exec.CommandContext(ctx, m.FFmpeg, args...)
+func (p *previews) command(ctx context.Context, args []string) *exec.Cmd {
+	if !p.resources.limiterAvailable {
+		cmd := exec.CommandContext(ctx, p.binary, args...)
 		configureProcessGroup(cmd)
 		return cmd
 	}
-	commandArgs := []string{"-n", "19", m.previewResources.ionicePath, "-c", "3", m.previewResources.tasksetPath, "--cpu-list", m.previewResources.cpuList, m.FFmpeg}
+	commandArgs := []string{"-n", "19", p.resources.ionicePath, "-c", "3", p.resources.tasksetPath, "--cpu-list", p.resources.cpuList, p.binary}
 	commandArgs = append(commandArgs, args...)
-	cmd := exec.CommandContext(ctx, m.previewResources.nicePath, commandArgs...)
+	cmd := exec.CommandContext(ctx, p.resources.nicePath, commandArgs...)
 	configureProcessGroup(cmd)
 	return cmd
 }
 
-func (m *Manager) runPreview(ctx context.Context, args []string) error {
-	cmd := m.previewCommand(ctx, args)
+func (p *previews) run(ctx context.Context, args []string) error {
+	cmd := p.command(ctx, args)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	stopThrottle, err := m.startPreviewCommand(ctx, cmd)
+	stopThrottle, err := p.start(ctx, cmd)
 	if err != nil {
 		return err
 	}
@@ -220,13 +220,13 @@ func (m *Manager) runPreview(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (m *Manager) startPreviewCommand(ctx context.Context, cmd *exec.Cmd) (context.CancelFunc, error) {
+func (p *previews) start(ctx context.Context, cmd *exec.Cmd) (context.CancelFunc, error) {
 	if err := cmd.Start(); err != nil {
 		return func() {}, err
 	}
 	throttleContext, stopThrottle := context.WithCancel(ctx)
-	if m.previewResources.limiterAvailable {
-		throttleProcessGroup(throttleContext, cmd.Process.Pid, m.previewResources.activeTime, m.previewResources.idleTime)
+	if p.resources.limiterAvailable {
+		throttleProcessGroup(throttleContext, cmd.Process.Pid, p.resources.activeTime, p.resources.idleTime)
 	}
 	return stopThrottle, nil
 }

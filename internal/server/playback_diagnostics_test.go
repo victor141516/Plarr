@@ -7,13 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/victor141516/Plarr/internal/transcode"
 )
 
 func TestPlaybackDiagnosticsReturnsAnEmptyTypedTrace(t *testing.T) {
 	s := &Server{
-		Transcode: &transcode.Manager{},
+		Transcode: testTranscoder(t),
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/playback/sessions/browser-session/diagnostics", nil)
@@ -31,7 +29,7 @@ func TestPlaybackDiagnosticsReturnsAnEmptyTypedTrace(t *testing.T) {
 
 func TestPlaybackDiagnosticsRejectsInvalidSession(t *testing.T) {
 	s := &Server{
-		Transcode: &transcode.Manager{},
+		Transcode: testTranscoder(t),
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/playback/sessions/invalid%20session/diagnostics", nil)

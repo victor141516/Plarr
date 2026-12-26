@@ -22,7 +22,7 @@ func TestProbeSyntheticHEVCMain10HDRFixture(t *testing.T) {
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001",
 		"-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
 		"-t", "1", "-map", "0:v:0", "-map", "1:a:0",
-		"-vf", "format=yuv420p10le", "-c:v", "libx265", "-profile:v", "main10",
+		"-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", "-c:v", "libx265", "-profile:v", "main10",
 		"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
 		"-c:a", "eac3", target,
 	}

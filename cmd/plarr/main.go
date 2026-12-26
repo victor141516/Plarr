@@ -29,8 +29,8 @@ func main() {
 		log.Error("cache startup cleanup failed", "error", err)
 		os.Exit(1)
 	}
-	transcoder := transcode.New(cfg.FFmpegPath, cacheManager, cfg.Renditions, cfg.Hardware, cfg.PreviewCPUPercent, log)
-	app := &server.Server{Config: cfg, Media: media.Resolver{Root: cfg.MediaRoot}, Probe: probe.New(cfg.FFprobePath), Transcode: transcoder, Cache: cacheManager, Log: log}
+	transcoder := transcode.New(transcode.Options{FFmpeg: cfg.FFmpegPath, Cache: cacheManager, Hardware: cfg.Hardware, PreviewCPUPercent: cfg.PreviewCPUPercent, Log: log})
+	app := &server.Server{Config: cfg, Media: media.Resolver{Root: cfg.MediaRoot}, Probe: probe.New(cfg.FFprobePath), Transcode: transcoder, Log: log}
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
