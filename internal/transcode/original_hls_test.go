@@ -70,7 +70,7 @@ func TestOriginalHLSCompatibilityPreservesSixChannels(t *testing.T) {
 	if !strings.Contains(joined, "-c:a aac -b:a 320000") || strings.Contains(joined, "-ac ") || strings.Contains(joined, "-ar ") {
 		t.Fatalf("original audio compatibility path altered the source channel layout or sample rate: %s", joined)
 	}
-	if !strings.Contains(joined, "-af aformat=channel_layouts=5.1") {
+	if !strings.Contains(joined, "-af aformat=channel_layouts="+browserAudioLayouts) {
 		t.Fatalf("six-channel AAC in fragmented MP4 needs an explicit browser-compatible 5.1 layout: %s", joined)
 	}
 }
@@ -81,7 +81,7 @@ func TestOriginalHLSKeepsAndMutesCompatibilityAudioPreroll(t *testing.T) {
 	if !strings.Contains(joined, "-copyts -start_at_zero -ss 192.000 -noaccurate_seek -i episode.mkv") {
 		t.Fatalf("original compatibility audio did not retain the keyframe pre-roll: %s", joined)
 	}
-	if !strings.Contains(joined, "-af volume=enable='lt(t,192.000)':volume=0") {
+	if !strings.Contains(joined, ",volume=enable='lt(t,192.000)':volume=0") {
 		t.Fatalf("original compatibility audio pre-roll was not muted: %s", joined)
 	}
 	if !strings.Contains(joined, "-c:a aac") {

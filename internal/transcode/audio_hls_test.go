@@ -21,7 +21,7 @@ func TestAudioHLSStartsOnTheSameTimelineAsVideoHLS(t *testing.T) {
 func TestEveryVideoContainerUsesTheSourcePTSWithoutMuxOffset(t *testing.T) {
 	r := config.Rendition{Label: "240p", Height: 240, VideoBitrate: 180_000}
 	for _, color := range []ColorMode{ColorSDR, ColorHDR} {
-		joined := strings.Join(hlsVideoOutputArgs(r, 1286, 0, color, "cache", "cache/index.m3u8"), " ")
+		joined := strings.Join(hlsVideoOutputArgs(r, 1286, 0, color, "smpte2084", "cache", "cache/index.m3u8"), " ")
 		if !strings.Contains(joined, "-force_key_frames expr:gte(t,n_forced*2)") {
 			t.Fatalf("%s video does not use the shared two-second grid: %s", color, joined)
 		}
@@ -54,7 +54,7 @@ func TestAdaptiveLanesStartAtTheExactRequestedTimestamp(t *testing.T) {
 }
 
 func TestAACCompatibilityPreservesChannelsAndSampleRate(t *testing.T) {
-	for channels, bitrate := range map[int]string{1: "96000", 2: "192000", 6: "320000", 8: "512000"} {
+	for channels, bitrate := range map[int]string{1: "96000", 2: "192000", 6: "320000", 8: "320000"} {
 		args := audioHLSArgs("movie.mkv", 1, 0, "cache", "cache/index.m3u8", 0, false, "aac", channels)
 		joined := strings.Join(args, " ")
 		if !strings.Contains(joined, "-c:a aac -b:a "+bitrate) || strings.Contains(joined, "-ac ") || strings.Contains(joined, "-ar ") {
@@ -63,10 +63,10 @@ func TestAACCompatibilityPreservesChannelsAndSampleRate(t *testing.T) {
 	}
 }
 
-func TestSixChannelAACHasStandardLayoutWithoutDownmixing(t *testing.T) {
-	joined := strings.Join(audioHLSArgs("movie.mkv", 2, 0, "cache", "cache/index.m3u8", 0, false, "ac3", 6), " ")
-	if !strings.Contains(joined, "-af aformat=channel_layouts=5.1") || strings.Contains(joined, "-ac 2") {
-		t.Fatalf("six-channel adaptive audio lacks a standard 5.1 layout: %s", joined)
+func TestEncodedAudioIsLimitedToLayoutsBrowsersCanPlay(t *testing.T) {
+	joined := strings.Join(audioHLSArgs("movie.mkv", 2, 0, "cache", "cache/index.m3u8", 0, false, "truehd", 8), " ")
+	if !strings.Contains(joined, "-af aformat=channel_layouts=mono|stereo|3.0|4.0|5.0|5.1 ") || strings.Contains(joined, "-ac ") {
+		t.Fatalf("7.1 audio would be encoded in a layout that browsers play silently: %s", joined)
 	}
 }
 

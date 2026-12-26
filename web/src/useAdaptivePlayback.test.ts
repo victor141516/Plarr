@@ -45,7 +45,7 @@ function mountPlayback(audioCodec: string | undefined, recovered = true) {
     manualLevel: shallowRef(0), current: shallowRef(45),
     timeline: { offset: 0, mediaOrigin: undefined, pendingAbsolute: undefined, resumeAfterLoad: true },
     params: new URLSearchParams(), base: "/api/v1/media/test", sessionId: "test",
-    emit: vi.fn(), setMode: vi.fn(), resetElement: vi.fn(), completePendingPosition,
+    emit: vi.fn(), setMode: vi.fn(), resetElement: vi.fn(), setMediaZero: vi.fn(), completePendingPosition,
     bufferAhead: () => 0, updatePlaybackSignals: vi.fn(), getDeliveryColor: () => "sdr",
     canUseOriginal: () => false, nextGeneration: () => 1, onAutomaticOriginal: vi.fn(),
     onAVSyncReconciliation: () => false, armStartupWatchdog: vi.fn(),

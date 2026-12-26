@@ -29,7 +29,7 @@ func TestProbeSyntheticHEVCMain10HDRFixture(t *testing.T) {
 	if out, runErr := exec.Command(ffmpeg, args...).CombinedOutput(); runErr != nil {
 		t.Skipf("installed ffmpeg cannot create the Main 10 fixture: %v (%s)", runErr, out)
 	}
-	result, err := (Client{Path: ffprobe}).Probe(context.Background(), target)
+	result, err := (New(ffprobe)).Probe(context.Background(), target)
 	if err != nil {
 		t.Fatal(err)
 	}

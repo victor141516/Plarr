@@ -46,6 +46,7 @@ interface AdaptivePlaybackOptions {
   emit: (type: PlarrEventType, payload?: Record<string, unknown>) => void;
   setMode: (mode: PlaybackMode) => void;
   resetElement: () => void;
+  setMediaZero: (sourceSeconds: number) => void;
   completePendingPosition: () => void;
   bufferAhead: (element: HTMLVideoElement) => number;
   updatePlaybackSignals: () => void;
@@ -247,6 +248,10 @@ export function useAdaptivePlayback(options: AdaptivePlaybackOptions) {
         }
       }
       options.completePendingPosition();
+    });
+    instance.on(Hls.Events.INIT_PTS_FOUND, (_, data) => {
+      if (hls !== instance || data.id !== "main") return;
+      options.setMediaZero(data.initPTS / data.timescale);
     });
     instance.on(Hls.Events.FRAG_LOADED, () => {
       if (hls !== instance) return;

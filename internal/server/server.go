@@ -35,7 +35,7 @@ import (
 type Server struct {
 	Config    config.Config
 	Media     media.Resolver
-	Probe     probe.Client
+	Probe     *probe.Client
 	Transcode *transcode.Manager
 	Cache     *cache.Manager
 	Log       *slog.Logger
@@ -721,7 +721,7 @@ func (s *Server) master(w http.ResponseWriter, r *http.Request) {
 		videoRange := ""
 		if color == transcode.ColorHDR {
 			codecs = "hvc1.2.4.L153.B0"
-			videoRange = ",VIDEO-RANGE=PQ"
+			videoRange = videoRangeAttribute(p.Video)
 		}
 		if len(p.Audio) > 0 {
 			audioAttr = ",AUDIO=\"audio\""
@@ -906,7 +906,7 @@ func (s *Server) variant(w http.ResponseWriter, r *http.Request) {
 	if probe.IsHDR(p.Video) {
 		query += "&sourceHDR=1"
 	}
-	target, err := s.Transcode.HLS(r.Context(), path, rendition, start, session, color, probe.IsHDR(p.Video))
+	target, err := s.Transcode.HLS(r.Context(), path, rendition, start, session, color, transcode.DescribeVideo(p.Video))
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -1031,10 +1031,7 @@ func originalMasterManifest(p probe.Result, audioIndex int, audioCodec string, c
 	if p.Video != nil {
 		resolution = fmt.Sprintf(",RESOLUTION=%dx%d", p.Video.Width, p.Video.Height)
 	}
-	videoRange := ""
-	if probe.IsHDR(p.Video) {
-		videoRange = ",VIDEO-RANGE=PQ"
-	}
+	videoRange := videoRangeAttribute(p.Video)
 	fmt.Fprintf(&manifest, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d%s,CODECS=\"%s\"%s\n", bandwidth, bandwidth, resolution, codecs, videoRange)
 	fmt.Fprintf(&manifest, "video/index.m3u8%s\n", query)
 	return manifest.String()
@@ -1063,8 +1060,29 @@ func hlsVideoCodec(video *probe.Stream) string {
 		return "hvc1.1.6.L120.B0"
 	case "h264":
 		return "avc1.640029"
+	case "vp9":
+		if strings.Contains(video.PixFmt, "10") {
+			return "vp09.02.51.10"
+		}
+		return "vp09.00.51.08"
+	case "av1":
+		if strings.Contains(video.PixFmt, "10") {
+			return "av01.0.13M.10"
+		}
+		return "av01.0.13M.08"
 	default:
 		return "avc1.4d4028"
+	}
+}
+
+func videoRangeAttribute(video *probe.Stream) string {
+	switch {
+	case !probe.IsHDR(video):
+		return ""
+	case strings.EqualFold(video.ColorTransfer, "arib-std-b67"):
+		return ",VIDEO-RANGE=HLG"
+	default:
+		return ",VIDEO-RANGE=PQ"
 	}
 }
 
@@ -1157,8 +1175,12 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("color") == string(transcode.ColorHDR) {
 		color = transcode.ColorHDR
 	}
-	sourceHDR := r.URL.Query().Get("sourceHDR") == "1"
-	target, err := s.Transcode.EnsureHLSSegment(r.Context(), path, rendition, start, session, color, sourceHDR, name)
+	p, err := s.Probe.Probe(r.Context(), path)
+	if err != nil {
+		problem(w, 422, "probe_failed", "The media file could not be inspected.")
+		return
+	}
+	target, err := s.Transcode.EnsureHLSSegment(r.Context(), path, rendition, start, session, color, transcode.DescribeVideo(p.Video), name)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -1201,7 +1223,9 @@ func (s *Server) originalVideoSegment(w http.ResponseWriter, r *http.Request) {
 	}
 	start, session, _ := playbackParams(r, 0)
 	videoCodec := strings.ToLower(r.URL.Query().Get("videoCodec"))
-	if videoCodec != "hevc" && videoCodec != "h264" {
+	switch videoCodec {
+	case "h264", "hevc", "vp9", "av1":
+	default:
 		videoCodec = ""
 	}
 	audioIndex := -1

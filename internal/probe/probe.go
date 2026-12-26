@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -67,12 +69,56 @@ type Result struct {
 	DirectPlayCandidate  bool     `json:"directPlayCandidate"`
 	RemuxCandidate       bool     `json:"remuxCandidate"`
 }
-type Client struct{ Path string }
 
-func (c Client) Probe(ctx context.Context, path string) (Result, error) {
+// Client inspects media files. Playback asks about the same file for every
+// playlist refresh and segment, so results are kept until the file changes.
+type Client struct {
+	path  string
+	mu    sync.Mutex
+	known map[string]knownResult
+}
+
+type knownResult struct {
+	size     int64
+	modified time.Time
+	result   Result
+}
+
+const maxKnownResults = 64
+
+func New(ffprobe string) *Client {
+	return &Client{path: ffprobe, known: map[string]knownResult{}}
+}
+
+// Probe returns shared data that callers must not modify.
+func (c *Client) Probe(ctx context.Context, path string) (Result, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Result{}, err
+	}
+	c.mu.Lock()
+	known, ok := c.known[path]
+	c.mu.Unlock()
+	if ok && known.size == info.Size() && known.modified.Equal(info.ModTime()) {
+		return known.result, nil
+	}
+	result, err := c.inspect(ctx, path)
+	if err != nil {
+		return Result{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.known) >= maxKnownResults {
+		clear(c.known)
+	}
+	c.known[path] = knownResult{size: info.Size(), modified: info.ModTime(), result: result}
+	return result, nil
+}
+
+func (c *Client) inspect(ctx context.Context, path string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.Path, "-v", "error", "-show_format", "-show_streams", "-of", "json", path)
+	cmd := exec.CommandContext(ctx, c.path, "-v", "error", "-show_format", "-show_streams", "-of", "json", path)
 	out, err := cmd.Output()
 	if err != nil {
 		return Result{}, fmt.Errorf("ffprobe failed: %w", err)

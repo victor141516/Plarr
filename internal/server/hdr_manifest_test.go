@@ -12,3 +12,11 @@ func TestHLSVideoCodecDescribesHEVCMain10(t *testing.T) {
 		t.Fatalf("unexpected Main 10 codec string: %s", got)
 	}
 }
+
+func TestManifestsNameTheSourceHDRCurve(t *testing.T) {
+	for transfer, want := range map[string]string{"smpte2084": ",VIDEO-RANGE=PQ", "arib-std-b67": ",VIDEO-RANGE=HLG", "bt709": ""} {
+		if got := videoRangeAttribute(&probe.Stream{ColorTransfer: transfer}); got != want {
+			t.Fatalf("%s source was advertised as %q", transfer, got)
+		}
+	}
+}

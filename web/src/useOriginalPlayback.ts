@@ -69,9 +69,15 @@ export function useOriginalPlayback(options: OriginalPlaybackOptions) {
 
   function canOriginalHLS() {
     const codec = options.probe.value?.video?.codec_name?.toLowerCase();
+    // VP9 and AV1 sources that play untouched stay direct. Otherwise the HLS
+    // window reports where its keyframe is, which a progressive remux cannot.
+    const packaged =
+      codec === "h264" ||
+      codec === "hevc" ||
+      ((codec === "vp9" || codec === "av1") && !canDirect());
     return (
       Hls.isSupported() &&
-      (codec === "h264" || codec === "hevc") &&
+      packaged &&
       options.sourceMSESupported.value &&
       canRemux()
     );

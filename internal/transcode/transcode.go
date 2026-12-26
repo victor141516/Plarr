@@ -25,8 +25,8 @@ import (
 const (
 	hlsSegmentSeconds    = 2
 	hlsVideoCacheVersion = "hls-v14-exact-origin"
-	hlsAudioCacheVersion = "audio-hls-v12-exact-origin"
-	originalCacheVersion = "original-av-hls-v6-standard-5.1-layout"
+	hlsAudioCacheVersion = "audio-hls-v13-standard-layouts"
+	originalCacheVersion = "original-av-hls-v7-absolute-fragments"
 	downloadAudioBitrate = 96_000
 	defaultSessionIdle   = 15 * time.Second
 )
@@ -219,29 +219,33 @@ func strategyArgs(prefix []string, strategy videoStrategy, suffix []string) []st
 	return append(args, suffix...)
 }
 
-func strategyFailureKey(strategy videoStrategy, color ColorMode) string {
-	return strategy.name + ":" + string(color)
+// A device that rejects one kind of video usually still handles the rest: one
+// 10-bit H.264 file or one tiny portrait rendition must not send every other
+// title to the CPU. Failures are therefore remembered per workload.
+func strategyFailureKey(strategy videoStrategy, color ColorMode, workload string) string {
+	return strategy.name + ":" + string(color) + ":" + workload
 }
 
-func (m *Manager) strategyFailed(strategy videoStrategy, color ColorMode) bool {
+func (m *Manager) strategyFailed(strategy videoStrategy, color ColorMode, workload string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.failedStrategies[strategyFailureKey(strategy, color)]
+	return m.failedStrategies[strategyFailureKey(strategy, color, workload)]
 }
 
-func (m *Manager) rememberStrategyFailure(strategy videoStrategy, color ColorMode) {
+func (m *Manager) rememberStrategyFailure(strategy videoStrategy, color ColorMode, workload string) {
 	if strategy.name == "cpu" {
 		return
 	}
 	m.mu.Lock()
-	m.failedStrategies[strategyFailureKey(strategy, color)] = true
+	m.failedStrategies[strategyFailureKey(strategy, color, workload)] = true
 	m.mu.Unlock()
 }
 
-func (m *Manager) runVideo(ctx context.Context, prefix, suffix []string, height int, color ColorMode, sourceHDR bool, cleanup func(), diagnosticSession, diagnosticKey string) error {
+func (m *Manager) runVideo(ctx context.Context, prefix, suffix []string, height int, color ColorMode, source VideoSource, cleanup func(), diagnosticSession, diagnosticKey string) error {
 	var last error
-	for _, strategy := range m.videoStrategies(height, color, sourceHDR) {
-		if m.strategyFailed(strategy, color) {
+	workload := source.workload(height)
+	for _, strategy := range m.videoStrategies(height, color, source.HDR) {
+		if m.strategyFailed(strategy, color, workload) {
 			m.recordVideoStrategy(diagnosticSession, diagnosticKey, strategy.name, "skipped", "Unavailable after an earlier runtime failure.")
 			continue
 		}
@@ -258,7 +262,7 @@ func (m *Manager) runVideo(ctx context.Context, prefix, suffix []string, height 
 				return ctx.Err()
 			}
 			m.updateVideoStrategy(diagnosticSession, diagnosticKey, strategy.name, "failed", strategyErrorSummary(err), false)
-			m.rememberStrategyFailure(strategy, color)
+			m.rememberStrategyFailure(strategy, color, workload)
 			cleanup()
 			m.Log.Warn("FFmpeg video path unavailable; trying fallback", "operation", "transcode", "backend", strategy.name, "error", err)
 		}
@@ -300,7 +304,7 @@ func hlsForceKeyFrames() string {
 	return fmt.Sprintf("expr:gte(t,n_forced*%d)", hlsSegmentSeconds)
 }
 
-func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int, color ColorMode, dir, target string) []string {
+func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int, color ColorMode, transfer, dir, target string) []string {
 	segmentSeconds := strconv.Itoa(hlsSegmentSeconds)
 	args := []string{
 		"-fps_mode", "passthrough",
@@ -320,7 +324,7 @@ func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int
 		segmentSuffix = ".m4s"
 		args = append(args,
 			"-color_primaries", "bt2020",
-			"-color_trc", "smpte2084",
+			"-color_trc", transfer,
 			"-colorspace", "bt2020nc",
 			"-muxdelay", "0",
 			"-f", "hls",
@@ -355,12 +359,12 @@ func hlsVideoOutputArgs(r config.Rendition, start float64, completedSegments int
 	)
 }
 
-func (m *Manager) HLS(ctx context.Context, path string, r config.Rendition, start float64, session string, color ColorMode, sourceHDR bool) (string, error) {
+func (m *Manager) HLS(ctx context.Context, path string, r config.Rendition, start float64, session string, color ColorMode, source VideoSource) (string, error) {
 	startKey := seekKey(start)
 	key := hlsVideoCacheKey(m, path, r, start, color)
 	dir := filepath.Join(m.Cache.Root, key)
 	target := filepath.Join(dir, "index.m3u8")
-	m.beginVideoDiagnostics(session, key, r.Label, r.Height, color, sourceHDR)
+	m.beginVideoDiagnostics(session, key, r.Label, r.Height, color, source.HDR)
 	segmentSuffix := ".ts"
 	if color == ColorHDR {
 		segmentSuffix = ".m4s"
@@ -387,8 +391,8 @@ func (m *Manager) HLS(ctx context.Context, path string, r config.Rendition, star
 		}
 		inputStart := start + state.duration
 		prefix := hlsVideoInputArgs(path, inputStart)
-		suffix := hlsVideoOutputArgs(r, start, state.segments, color, dir, target)
-		if err := m.runVideo(jobCtx, prefix, suffix, height, color, sourceHDR, func() {
+		suffix := hlsVideoOutputArgs(r, start, state.segments, color, source.hdrTransfer(), dir, target)
+		if err := m.runVideo(jobCtx, prefix, suffix, height, color, source, func() {
 			if state.segments == 0 {
 				_ = os.RemoveAll(dir)
 				_ = os.MkdirAll(dir, 0o750)
@@ -461,14 +465,11 @@ func (m *Manager) ReadyOriginalHLS(path string, start float64, videoCodec string
 }
 
 func originalHLSArgs(path string, start float64, dir, target string, completedSegments int, videoCodec string, audioIndex int, copyAudio bool, channels ...int) []string {
-	seek := strconv.FormatFloat(start, 'f', 3, 64)
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
-	if start > 0 {
-		// Stream-copy video necessarily begins at the preceding source keyframe.
-		// Keep that same pre-roll for every selected audio mode so the muxer owns
-		// one continuous A/V timeline.
-		args = append(args, "-copyts", "-start_at_zero", "-ss", seek, "-noaccurate_seek")
-	}
+	// Stream-copy video necessarily begins at the preceding source keyframe.
+	// Keep that same pre-roll for every selected audio mode so the muxer owns
+	// one continuous A/V timeline.
+	args = append(args, streamCopySeekArgs(path, start)...)
 	args = append(args, "-i", path, "-map", "0:v:0")
 	if audioIndex >= 0 {
 		args = append(args, "-map", fmt.Sprintf("0:%d?", audioIndex))
@@ -483,9 +484,8 @@ func originalHLSArgs(path string, start float64, dir, target string, completedSe
 		if copyAudio {
 			args = append(args, "-c:a", "copy")
 		} else {
-			channelCount := firstChannelCount(channels)
-			args = append(args, "-c:a", "aac", "-b:a", strconv.Itoa(compatibilityAudioBitrate(channelCount)))
-			args = appendCompatibilityAudioFilters(args, channelCount, start)
+			args = append(args, "-c:a", "aac", "-b:a", strconv.Itoa(compatibilityAudioBitrate(firstChannelCount(channels))))
+			args = appendCompatibilityAudioFilters(args, start)
 		}
 	}
 	segmentSeconds := strconv.Itoa(hlsSegmentSeconds)
@@ -495,6 +495,8 @@ func originalHLSArgs(path string, start float64, dir, target string, completedSe
 		"-hls_time", segmentSeconds,
 		"-hls_playlist_type", "event",
 		"-hls_segment_type", "fmp4",
+		// The player reads the real start of a copied window from its fragments.
+		"-hls_segment_options", "movflags=+frag_discont",
 		"-hls_fmp4_init_filename", "init.mp4",
 		"-hls_flags", "append_list+independent_segments",
 		"-start_number", strconv.Itoa(hlsStartNumber(start, completedSegments)),
@@ -564,7 +566,7 @@ func audioHLSArgs(path string, index int, start float64, dir, target string, sta
 		}
 	} else {
 		args = append(args, "aac", "-b:a", strconv.Itoa(compatibilityAudioBitrate(channels)))
-		args = appendCompatibilityAudioFilters(args, channels, 0)
+		args = appendCompatibilityAudioFilters(args, 0)
 	}
 	return append(args,
 		"-muxdelay", "0",
@@ -585,39 +587,32 @@ func firstChannelCount(channels []int) int {
 	return channels[0]
 }
 
-// Preserve the source channel layout and sample rate. Audio quality is
-// independent of the selected video rendition.
+// Audio quality is independent of the selected video rendition.
 func compatibilityAudioBitrate(channels int) int {
 	switch {
 	case channels <= 1:
 		return 96_000
 	case channels == 2:
 		return 192_000
-	case channels <= 6:
-		return 320_000
 	default:
-		return 512_000
+		return 320_000
 	}
 }
 
 func CompatibilityAudioBitrate(channels int) int { return compatibilityAudioBitrate(channels) }
 
-// AAC with a 5.1(side) layout can be encoded into fragmented MP4 without a
-// recognizable channel layout. Chrome then rejects the init segment even
-// though the stream has six channels. Convert to the standard 5.1 layout
-// without downmixing; preserve the muted keyframe pre-roll when seeking.
-func appendCompatibilityAudioFilters(args []string, channels int, start float64) []string {
-	var filters []string
-	if channels == 6 {
-		filters = append(filters, "aformat=channel_layouts=5.1")
-	}
+// Browsers only accept AAC in the channel configurations its header can name.
+// For any other layout FFmpeg writes a custom one: 5.1(side) and 7.1 then play
+// silently and 6.1 fails to load. These layouts are kept as they are; the rest
+// are converted to the closest one. Seeking also mutes the keyframe pre-roll.
+const browserAudioLayouts = "mono|stereo|3.0|4.0|5.0|5.1"
+
+func appendCompatibilityAudioFilters(args []string, start float64) []string {
+	filters := "aformat=channel_layouts=" + browserAudioLayouts
 	if start > 0 {
-		filters = append(filters, fmt.Sprintf("volume=enable='lt(t,%.3f)':volume=0", start))
+		filters += fmt.Sprintf(",volume=enable='lt(t,%.3f)':volume=0", start)
 	}
-	if len(filters) == 0 {
-		return args
-	}
-	return append(args, "-af", strings.Join(filters, ","))
+	return append(args, "-af", filters)
 }
 func AudioHLSSuffix(copySource bool, sourceCodec string) string {
 	return audioHLSSuffix(copySource, sourceCodec)
@@ -769,14 +764,10 @@ func streamRemuxArgs(path string, p probe.Result, start float64, audioIndex int,
 		}
 	}
 	copyAudio := audioCodec == "aac" || (audioCodec == "mp3" && len(requestedMP3Copy) > 0 && requestedMP3Copy[0])
-	audioNeedsTranscode := audioCodec != "" && !copyAudio
-	seek := strconv.FormatFloat(start, 'f', 3, 64)
 	args := []string{"-hide_banner", "-loglevel", "error"}
-	if start > 0 {
-		// Remuxed video is copied and begins at the preceding source keyframe.
-		// Retain the same audio pre-roll whether audio is copied or encoded.
-		args = append(args, "-copyts", "-start_at_zero", "-ss", seek, "-noaccurate_seek")
-	}
+	// Remuxed video is copied and begins at the preceding source keyframe.
+	// Retain the same audio pre-roll whether audio is copied or encoded.
+	args = append(args, streamCopySeekArgs(path, start)...)
 	audioMap := "0:a:0?"
 	if audioIndex >= 0 {
 		audioMap = fmt.Sprintf("0:%d?", audioIndex)
@@ -785,11 +776,9 @@ func streamRemuxArgs(path string, p probe.Result, start float64, audioIndex int,
 	if copyAudio {
 		args = append(args, "-c:a", "copy")
 	} else {
-		filterStart := 0.0
-		if audioNeedsTranscode {
-			filterStart = start
+		if audioCodec != "" {
+			args = appendCompatibilityAudioFilters(args, start)
 		}
-		args = appendCompatibilityAudioFilters(args, audioChannels, filterStart)
 		args = append(args, "-c:a", "aac", "-b:a", strconv.Itoa(compatibilityAudioBitrate(audioChannels)))
 	}
 	args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000", "-f", "mp4", "pipe:1")
@@ -818,7 +807,7 @@ func (m *Manager) Download(ctx context.Context, path string, p probe.Result, r c
 		}
 		prefix := []string{"-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a:0?"}
 		suffix := []string{"-fps_mode", "passthrough", "-b:v", strconv.Itoa(r.VideoBitrate), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", target}
-		if err := m.runVideo(ctx, prefix, suffix, height, ColorSDR, probe.IsHDR(p.Video), func() { _ = os.Remove(target) }, "", ""); err != nil {
+		if err := m.runVideo(ctx, prefix, suffix, height, ColorSDR, DescribeVideo(p.Video), func() { _ = os.Remove(target) }, "", ""); err != nil {
 			return err
 		}
 		return m.Cache.Evict()
@@ -848,8 +837,10 @@ func (m *Manager) StreamDownload(ctx context.Context, path string, p probe.Resul
 		"-frag_duration", "2000000", "-f", "mp4", "pipe:1",
 	}
 	var last error
-	for _, strategy := range m.videoStrategies(height, ColorSDR, probe.IsHDR(p.Video)) {
-		if m.strategyFailed(strategy, ColorSDR) {
+	source := DescribeVideo(p.Video)
+	workload := source.workload(height)
+	for _, strategy := range m.videoStrategies(height, ColorSDR, source.HDR) {
+		if m.strategyFailed(strategy, ColorSDR, workload) {
 			continue
 		}
 		writer := &startupWriter{dst: dst, limit: 16 << 10}
@@ -866,7 +857,7 @@ func (m *Manager) StreamDownload(ctx context.Context, path string, p probe.Resul
 		if writer.committed || ctx.Err() != nil {
 			return writer.committed, err
 		}
-		m.rememberStrategyFailure(strategy, ColorSDR)
+		m.rememberStrategyFailure(strategy, ColorSDR, workload)
 		m.Log.Warn("FFmpeg video path unavailable; trying fallback", "operation", "download.stream", "backend", strategy.name, "error", err)
 	}
 	return false, last
@@ -997,7 +988,7 @@ fallback:
 		temporary := target + ".tmp.jpg"
 		_ = os.Remove(temporary)
 		cudaStrategy := videoStrategy{name: "preview-nvidia-cuda"}
-		if m.enabled("nvidia") && m.filters["scale_cuda"] && !m.strategyFailed(cudaStrategy, ColorSDR) {
+		if m.enabled("nvidia") && m.filters["scale_cuda"] && !m.strategyFailed(cudaStrategy, ColorSDR, path) {
 			cudaRunErr := m.runPreview(ctx, previewFrameCUDAArgs(path, second, temporary))
 			cudaErr := cudaRunErr
 			if cudaErr == nil {
@@ -1019,7 +1010,7 @@ fallback:
 				// An absent frame near video EOF is a media-timeline condition,
 				// not evidence that CUDA is broken for subsequent previews.
 				if cudaRunErr != nil {
-					m.rememberStrategyFailure(cudaStrategy, ColorSDR)
+					m.rememberStrategyFailure(cudaStrategy, ColorSDR, path)
 				}
 				m.Log.Warn("GPU timeline preview unavailable; using CPU", "operation", "preview.frame", "backend", cudaStrategy.name, "error", cudaErr)
 				_ = os.Remove(temporary)

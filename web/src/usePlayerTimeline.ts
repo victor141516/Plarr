@@ -48,6 +48,21 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
     })),
   );
 
+  // Source time shown when the media element is at zero. Subtitles and other
+  // absolute cues need it, because every seek window restarts the element clock.
+  const mediaZero = computed(() =>
+    timeline.mediaOrigin === undefined
+      ? undefined
+      : timeline.offset - timeline.mediaOrigin,
+  );
+
+  // A stream-copied window starts at the keyframe before the requested time.
+  // Only the media itself knows where that is, so prefer its timestamp over the
+  // assumption that the first buffered frame is the requested position.
+  function setMediaZero(sourceSeconds: number) {
+    timeline.mediaOrigin = timeline.offset - sourceSeconds;
+  }
+
   function absoluteTime() {
     return absoluteTimeForMedia(
       options.video.value?.currentTime || 0,
@@ -79,7 +94,7 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
       if (!element.buffered.length) return;
       timeline.mediaOrigin = element.buffered.start(0);
     }
-    const local = mediaTimeForAbsolute(
+    let local = mediaTimeForAbsolute(
       timeline.pendingAbsolute,
       timeline.offset,
       timeline.mediaOrigin || 0,
@@ -87,10 +102,17 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
     if (mode === "original-direct") {
       if (element.readyState < 1) return;
     } else if (!rangeContains(element.buffered, local)) {
-      return;
+      // Windows load in order, so media that begins after the requested time
+      // will never cover it. Start where it does begin instead of waiting.
+      if (!element.buffered.length || element.buffered.start(0) <= local) return;
+      local = element.buffered.start(0);
     }
     element.currentTime = local;
-    current.value = timeline.pendingAbsolute;
+    current.value = absoluteTimeForMedia(
+      local,
+      timeline.offset,
+      timeline.mediaOrigin || 0,
+    );
     timeline.pendingAbsolute = undefined;
     options.loading.value = false;
     if (timeline.resumeAfterLoad) {
@@ -190,9 +212,11 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
     completePendingPosition,
     current,
     duration,
+    mediaZero,
     playedPercent,
     previewSeekEvent,
     seek,
+    setMediaZero,
     timeline,
     updateBufferSignal,
     updateBufferedRanges,

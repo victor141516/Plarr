@@ -189,7 +189,7 @@ func (m *Manager) generateTimelinePreviewBatch(ctx context.Context, path string,
 	}
 
 	cudaStrategy := videoStrategy{name: "preview-batch-nvidia-cuda"}
-	if m.enabled("nvidia") && m.filters["scale_cuda"] && !m.strategyFailed(cudaStrategy, ColorSDR) {
+	if m.enabled("nvidia") && m.filters["scale_cuda"] && !m.strategyFailed(cudaStrategy, ColorSDR, path) {
 		remaining, err := m.runTimelinePreviewStrategy(ctx, path, duration, missing, true)
 		if err == nil && len(remaining) == 0 {
 			m.Log.Info("FFmpeg timeline preview path selected", "operation", "preview.batch", "backend", cudaStrategy.name, "frames", len(missing))
@@ -198,7 +198,10 @@ func (m *Manager) generateTimelinePreviewBatch(ctx context.Context, path string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		m.rememberStrategyFailure(cudaStrategy, ColorSDR)
+		// A frame missing near the end of the video says nothing about the GPU.
+		if err != nil {
+			m.rememberStrategyFailure(cudaStrategy, ColorSDR, path)
+		}
 		m.Log.Warn("GPU timeline preview batch unavailable; using CPU for remaining frames", "operation", "preview.batch", "backend", cudaStrategy.name, "remaining", len(remaining), "error", err)
 		missing = remaining
 	}

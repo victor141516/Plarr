@@ -122,7 +122,7 @@ func repairPlaylistForResume(target, segmentSuffix string) playlistState {
 // segment requested by hls.js. A non-empty partial playlist is not sufficient:
 // after a session lease expires it can legitimately reference the next segment
 // before that file has been published.
-func (m *Manager) EnsureHLSSegment(ctx context.Context, path string, rendition config.Rendition, start float64, session string, color ColorMode, sourceHDR bool, name string) (string, error) {
+func (m *Manager) EnsureHLSSegment(ctx context.Context, path string, rendition config.Rendition, start float64, session string, color ColorMode, source VideoSource, name string) (string, error) {
 	key := hlsVideoCacheKey(m, path, rendition, start, color)
 	target := filepath.Join(m.Cache.Root, key, name)
 	if _, err := os.Stat(target); err == nil {
@@ -136,7 +136,7 @@ func (m *Manager) EnsureHLSSegment(ctx context.Context, path string, rendition c
 	if inspectPlaylist(playlist, suffix).complete {
 		return "", fmt.Errorf("requested segment is absent from a complete playlist: %w", os.ErrNotExist)
 	}
-	if _, err := m.HLS(ctx, path, rendition, start, session, color, sourceHDR); err != nil {
+	if _, err := m.HLS(ctx, path, rendition, start, session, color, source); err != nil {
 		return "", err
 	}
 	if err := m.waitForGeneratedFile(ctx, key, target); err != nil {

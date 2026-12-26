@@ -24,8 +24,8 @@ func TestVAAPIHardwarePathsAndUploadFallback(t *testing.T) {
 		if color == ColorHDR && (!strings.Contains(joined, "hevc_vaapi") || !strings.Contains(joined, "main10") || !strings.Contains(joined, "p010le") || !strings.Contains(joined, "hvc1")) {
 			t.Fatalf("HDR lost ten-bit HEVC: %s", joined)
 		}
-		m.rememberStrategyFailure(strategies[0], color)
-		if !m.strategyFailed(strategies[0], color) || m.strategyFailed(strategies[1], color) {
+		m.rememberStrategyFailure(strategies[0], color, "any")
+		if !m.strategyFailed(strategies[0], color, "any") || m.strategyFailed(strategies[1], color, "any") {
 			t.Fatal("decoder failure must leave upload fallback available")
 		}
 	}
@@ -46,8 +46,8 @@ func TestAMDToneMappingKeepsHardwareDecodeWithIndependentFallback(t *testing.T) 
 			t.Fatalf("tone mapping path missing %s: %s", required, joined)
 		}
 	}
-	m.rememberStrategyFailure(strategies[0], ColorSDR)
-	if m.strategyFailed(strategies[1], ColorSDR) {
+	m.rememberStrategyFailure(strategies[0], ColorSDR, "any")
+	if m.strategyFailed(strategies[1], ColorSDR, "any") {
 		t.Fatal("hardware decoder failure disabled encoding fallback")
 	}
 }

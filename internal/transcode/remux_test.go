@@ -18,7 +18,7 @@ func TestStreamRemuxKeepsAndMutesAudioPrerollWhenTranscoding(t *testing.T) {
 	if !strings.Contains(joined, "-copyts -start_at_zero -ss 4534.228 -noaccurate_seek -i movie.mkv") {
 		t.Fatalf("seek does not keep the audio pre-roll: %s", joined)
 	}
-	if !strings.Contains(joined, "-af volume=enable='lt(t,4534.228)':volume=0") {
+	if !strings.Contains(joined, ",volume=enable='lt(t,4534.228)':volume=0") {
 		t.Fatalf("audio pre-roll is not muted up to the requested timestamp: %s", joined)
 	}
 	if !strings.Contains(joined, "-c:v copy") || !strings.Contains(joined, "-c:a aac") {
@@ -69,7 +69,7 @@ func TestStreamRemuxNormalizesSixChannelAACLayout(t *testing.T) {
 	p := remuxProbe("ac3")
 	p.Audio[0].Channels = 6
 	joined := strings.Join(streamRemuxArgs("movie.mkv", p, 0, 1), " ")
-	if !strings.Contains(joined, "-af aformat=channel_layouts=5.1") || strings.Contains(joined, "-ac 2") {
+	if !strings.Contains(joined, "-af aformat=channel_layouts="+browserAudioLayouts) || strings.Contains(joined, "-ac 2") {
 		t.Fatalf("six-channel remux did not preserve a playable 5.1 layout: %s", joined)
 	}
 }

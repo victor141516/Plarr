@@ -1,8 +1,16 @@
 import type Hls from "hls.js";
-import { computed, onBeforeUnmount, ref, type Ref, type ShallowRef } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  watch,
+  type Ref,
+  type ShallowRef,
+} from "vue";
 import { chooseTrack, type PlarrEventType } from "./protocol";
 import type { PlaybackMode, PlayerProbe, PlayerTrack } from "./playerTypes";
 import { playbackURL } from "./playbackURL";
+import { createCueShifter } from "./subtitleTiming";
 
 interface PlayerTracksOptions {
   probe: ShallowRef<PlayerProbe | null>;
@@ -11,6 +19,7 @@ interface PlayerTracksOptions {
   playbackToken?: string;
   params: URLSearchParams;
   current: Ref<number>;
+  mediaZero: Readonly<Ref<number | undefined>>;
   menu: Ref<string>;
   getMode: () => PlaybackMode;
   getHls: () => Hls | null;
@@ -24,6 +33,12 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
   const subtitle = ref<number>();
   const subtitlesEnabled = ref(false);
   let subtitleTimer: number | undefined;
+  const cueShifter = createCueShifter(() => options.mediaZero.value);
+  watch(options.mediaZero, () => {
+    for (const node of options.video.value?.querySelectorAll("track") ?? []) {
+      cueShifter.align(node.track);
+    }
+  });
 
   const audioTracks = computed<PlayerTrack[]>(
     () =>
@@ -97,6 +112,7 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
       options.playbackToken,
     );
     node.default = subtitlesEnabled.value;
+    node.addEventListener("load", () => cueShifter.align(node.track));
     element.appendChild(node);
     if (subtitleTimer) window.clearTimeout(subtitleTimer);
     subtitleTimer = window.setTimeout(() => {

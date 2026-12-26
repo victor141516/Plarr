@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/victor141516/Plarr/internal/probe"
 )
 
 func testManager() *Manager {
@@ -77,12 +79,34 @@ func TestSDRFromHDRAttemptsCUDAThenOpenCLBeforeSoftwareToneMapping(t *testing.T)
 	}
 }
 
-func TestFailedOpenCLStrategyIsSkippedAfterFirstRuntimeFailure(t *testing.T) {
+func TestStrategyFailureIsRememberedOnlyForTheKindOfVideoThatFailed(t *testing.T) {
 	m := testManager()
-	strategy := m.videoStrategies(720, ColorSDR, true)[1]
-	m.rememberStrategyFailure(strategy, ColorSDR)
-	if !m.strategyFailed(strategy, ColorSDR) {
-		t.Fatal("failed OpenCL strategy was not remembered")
+	strategy := m.videoStrategies(720, ColorSDR, false)[0]
+	tenBit := DescribeVideo(&probe.Stream{CodecName: "h264", PixFmt: "yuv420p10le", Width: 1920, Height: 1080})
+	eightBit := DescribeVideo(&probe.Stream{CodecName: "h264", PixFmt: "yuv420p", Width: 1920, Height: 1080})
+	m.rememberStrategyFailure(strategy, ColorSDR, tenBit.workload(720))
+	if !m.strategyFailed(strategy, ColorSDR, tenBit.workload(720)) {
+		t.Fatal("a known-broken path would be retried for the same kind of video")
+	}
+	if m.strategyFailed(strategy, ColorSDR, eightBit.workload(720)) {
+		t.Fatal("one undecodable file disabled hardware acceleration for every other video")
+	}
+}
+
+func TestHDRRenditionKeepsTheSourceTransferCurve(t *testing.T) {
+	for transfer, want := range map[string]string{"arib-std-b67": "arib-std-b67", "smpte2084": "smpte2084"} {
+		if got := DescribeVideo(&probe.Stream{ColorTransfer: transfer}).hdrTransfer(); got != want {
+			t.Fatalf("%s source was labelled %s", transfer, got)
+		}
+	}
+}
+
+func TestCopiedSeekOpensUnindexedContainersEarlier(t *testing.T) {
+	if got := strings.Join(streamCopySeekArgs("movie.mkv", 60), " "); !strings.Contains(got, "-ss 60.000") {
+		t.Fatalf("indexed container was not opened at the requested time: %s", got)
+	}
+	if got := strings.Join(streamCopySeekArgs("tv/Recording.TS", 60), " "); !strings.Contains(got, "-ss 50.000") {
+		t.Fatalf("transport stream could start after the requested time: %s", got)
 	}
 }
 
