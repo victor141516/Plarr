@@ -1,4 +1,3 @@
-import type Hls from "hls.js";
 import {
   computed,
   onBeforeUnmount,
@@ -8,7 +7,7 @@ import {
   type ShallowRef,
 } from "vue";
 import { chooseTrack, type PlarrEventType } from "./protocol";
-import type { PlaybackMode, PlayerProbe, PlayerTrack } from "./playerTypes";
+import type { PlayerProbe, PlayerTrack } from "./playerTypes";
 import { playbackURL } from "./playbackURL";
 import { createCueShifter } from "./subtitleTiming";
 
@@ -18,13 +17,8 @@ interface PlayerTracksOptions {
   base: string;
   playbackToken?: string;
   params: URLSearchParams;
-  current: Ref<number>;
+  /** Programme time shown when the media element is at zero. */
   mediaZero: Readonly<Ref<number | undefined>>;
-  menu: Ref<string>;
-  getMode: () => PlaybackMode;
-  getHls: () => Hls | null;
-  getAutomatic: () => boolean;
-  loadOriginalAt: (target: number, resume: boolean, automatic: boolean) => void;
   emit: (type: PlarrEventType, payload?: Record<string, unknown>) => void;
 }
 
@@ -68,6 +62,14 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
       audioTracks.value[0],
   );
 
+  /** Place of the selected stream among the audio streams. */
+  const selectedPosition = computed(() =>
+    Math.max(
+      0,
+      audioTracks.value.findIndex((track) => track.index === audio.value),
+    ),
+  );
+
   function initialize() {
     audio.value = chooseTrack(
       audioTracks.value,
@@ -89,9 +91,8 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
         | null
     )?.audioTracks;
     if (!list) return;
-    for (let index = 0; index < list.length; index++) {
-      const track = list[index];
-      if (track) track.enabled = index === audio.value;
+    for (let position = 0; position < list.length; position++) {
+      list[position]!.enabled = position === selectedPosition.value;
     }
   }
 
@@ -123,38 +124,14 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
     }, 300);
   }
 
+  /** Records the choice. Whoever plays the media has to apply it. */
   function selectAudio(index: number) {
     audio.value = index;
-    const mode = options.getMode();
-    const hls = options.getHls();
-    if (mode === "original-hls" || mode === "original-remux") {
-      const element = options.video.value;
-      if (element) {
-        options.loadOriginalAt(
-          options.current.value,
-          !element.paused,
-          options.getAutomatic(),
-        );
-      }
-    } else if (hls) {
-      const position = hls.audioTracks.findIndex(
-        (track) =>
-          track.id === index ||
-          (track as typeof track & { index?: number }).index === index,
-      );
-      hls.audioTrack =
-        position >= 0
-          ? position
-          : audioTracks.value.findIndex((track) => track.index === index);
-    } else {
-      applyNativeTracks();
-    }
     const track = audioTracks.value.find((item) => item.index === index);
     options.emit("audio-track-changed", {
       audioLanguage: track?.language,
       audioTitle: track?.name,
     });
-    options.menu.value = "";
   }
 
   function selectSubtitle(index?: number) {
@@ -170,7 +147,6 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
         subtitlesEnabled: subtitlesEnabled.value,
       },
     );
-    options.menu.value = "";
   }
 
   onBeforeUnmount(() => {
@@ -184,6 +160,7 @@ export function usePlayerTracks(options: PlayerTracksOptions) {
     audioTracks,
     initialize,
     selectedAudioTrack,
+    selectedPosition,
     selectAudio,
     selectSubtitle,
     subtitle,

@@ -1,4 +1,4 @@
-export type ABRLevel = { bitrate: number };
+export type ABRLevel = { height: number; bitrate: number };
 
 export function effectiveAdaptiveBandwidth(
   hlsEstimate: number,
@@ -27,15 +27,6 @@ export function minimumAutoLevel(
   return levels.filter((level) => level.height < 480).length;
 }
 
-export type AutoLevelTarget = {
-  autoLevelCapping: number;
-  nextAutoLevel: number;
-};
-
-export type PinnedAutoLevelTarget = AutoLevelTarget & {
-  loadLevel: number;
-};
-
 // Start at the safest level, then jump directly to the highest rendition that
 // the measured throughput can support. The caller pins that result so there is
 // only one ABR authority switching server-side transcode jobs.
@@ -59,58 +50,6 @@ export function chooseAutoLevel(
   }
   if (affordable <= current) return current;
   return affordable;
-}
-
-export function chooseAffordableLevel(
-  levels: ABRLevel[],
-  bandwidth: number,
-  bufferSeconds: number,
-  failed: Map<number, number>,
-) {
-  if (!levels.length || bandwidth <= 0) return 0;
-  const usable = bandwidth * (bufferSeconds < 4 ? 0.72 : 0.82);
-  let affordable = 0;
-  for (let index = 0; index < levels.length; index++) {
-    if (levels[index]!.bitrate <= usable && (failed.get(index) || 0) < 2) {
-      affordable = index;
-      continue;
-    }
-    break;
-  }
-  return affordable;
-}
-
-export function requestAutoLevel(
-  controller: AutoLevelTarget,
-  target: number,
-) {
-  controller.autoLevelCapping = target;
-  controller.nextAutoLevel = target;
-}
-
-export function pinAutoLevel(
-  controller: PinnedAutoLevelTarget,
-  target: number,
-) {
-  requestAutoLevel(controller, target);
-  // loadLevel retains the already-buffered rendition. nextLevel schedules a
-  // forward-buffer flush, which can strand a cold transcode before it has
-  // produced its first segment.
-  controller.loadLevel = target;
-}
-
-// The 750 ms ABR tick must not repeatedly reassign an already-pending level.
-export function pinAutoLevelOnce(
-  controller: PinnedAutoLevelTarget,
-  target: number,
-  previousTarget: number,
-) {
-  if (target !== previousTarget) pinAutoLevel(controller, target);
-  return target;
-}
-
-export function releasePinnedAutoLevel(controller: PinnedAutoLevelTarget) {
-  controller.loadLevel = -1;
 }
 
 export function shouldUseOriginal(

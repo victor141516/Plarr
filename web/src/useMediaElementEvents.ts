@@ -1,125 +1,111 @@
-import { onBeforeUnmount, type Ref } from "vue";
+import { onScopeDispose, type Ref } from "vue";
 import type { PlarrEventType } from "./protocol";
-import type { PlaybackMode } from "./playerTypes";
+import type { PlaybackSession } from "./usePlaybackSession";
+import type { PlayerTimeline } from "./usePlayerTimeline";
 
-interface MediaElementEventsOptions {
-  video: Ref<HTMLVideoElement | null>;
+export interface MediaElementEventsOptions {
   playing: Ref<boolean>;
-  loading: Ref<boolean>;
-  current: Ref<number>;
-  duration: Ref<number>;
-  timeline: {
-    pendingAbsolute: number | undefined;
-    scrubbing: boolean;
+  session: Pick<
+    PlaybackSession,
+    | "mediaPaused"
+    | "mediaPlaying"
+    | "mediaReady"
+    | "mediaWaiting"
+    | "undecodable"
+    | "fail"
+  >;
+  timeline: Pick<
+    PlayerTimeline,
+    "current" | "duration" | "followElement" | "pending" | "updateBuffered"
+  >;
+  room: { mediaReady: () => void; mediaWaiting: () => void };
+  host: {
+    send: (type: PlarrEventType, payload?: Record<string, unknown>) => void;
+    startHeartbeat: () => void;
+    stopHeartbeat: () => void;
   };
-  getMode: () => PlaybackMode;
-  absoluteTime: () => number;
-  completePendingPosition: () => void;
-  updateBufferedRanges: () => void;
-  applyNativeTracks: () => void;
-  syncVolumeFromElement: () => void;
-  scheduleOriginalFallback: () => void;
-  clearOriginalStall: () => void;
-  emit: (type: PlarrEventType, payload?: Record<string, unknown>) => void;
-  startHeartbeat: () => void;
-  stopHeartbeat: () => void;
-  armStartupWatchdog: () => void;
-  clearStartupWatchdog: () => void;
-  failPlayback: (message: string, details: string) => void;
-  onCodecFailure: (details: string) => boolean;
-  onBuffering?: () => void;
-  onReady?: () => void;
+  onMetadata: () => void;
+  onVolumeChange: () => void;
 }
 
+const MEDIA_ERR_DECODE = 3;
+const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+
+/** Passes what the media element does on to whoever has to react to it. */
 export function useMediaElementEvents(options: MediaElementEventsOptions) {
+  const { host, playing, room, session, timeline } = options;
   let controller: AbortController | undefined;
 
   function attach(element: HTMLVideoElement) {
     controller?.abort();
     controller = new AbortController();
-    const listen = (type: string, listener: EventListener) =>
-      element.addEventListener(type, listener, { signal: controller!.signal });
+    const { signal } = controller;
+    const listen = (type: string, listener: () => void) =>
+      element.addEventListener(type, listener, { signal });
 
     listen("play", () => {
-      options.playing.value = true;
-      options.emit("play");
-      options.startHeartbeat();
-    });
-    listen("playing", () => {
-      options.onReady?.();
-      if (options.timeline.pendingAbsolute === undefined) options.clearStartupWatchdog();
-      options.clearOriginalStall();
-      if (options.timeline.pendingAbsolute === undefined) {
-        options.loading.value = false;
-      }
-    });
-    listen("waiting", () => {
-      options.onBuffering?.();
-      options.loading.value = true;
-      options.armStartupWatchdog();
-      options.scheduleOriginalFallback();
-    });
-    listen("canplay", () => {
-      options.onReady?.();
-      options.completePendingPosition();
-      if (options.timeline.pendingAbsolute === undefined) {
-        options.clearStartupWatchdog();
-        if (element.readyState >= 3) options.loading.value = false;
-      }
-    });
-    listen("loadedmetadata", () => {
-      if (options.getMode() === "original-direct") options.applyNativeTracks();
-      options.completePendingPosition();
-    });
-    listen("progress", () => {
-      options.completePendingPosition();
-      options.updateBufferedRanges();
+      playing.value = true;
+      host.send("play");
+      host.startHeartbeat();
     });
     listen("pause", () => {
-      options.clearStartupWatchdog();
-      if (options.timeline.pendingAbsolute === undefined && element.readyState >= 3) {
-        options.loading.value = false;
-      }
-      options.playing.value = false;
-      options.emit("pause");
-      options.stopHeartbeat();
+      session.mediaPaused();
+      playing.value = false;
+      host.send("pause");
+      host.stopHeartbeat();
     });
-    listen("seeking", () => {
-      if (options.timeline.pendingAbsolute === undefined) options.emit("seek");
+    listen("playing", () => {
+      room.mediaReady();
+      session.mediaPlaying();
+    });
+    listen("waiting", () => {
+      room.mediaWaiting();
+      session.mediaWaiting();
+    });
+    listen("canplay", () => {
+      room.mediaReady();
+      session.mediaReady();
+    });
+    listen("loadedmetadata", () => {
+      options.onMetadata();
+      session.mediaReady();
+    });
+    listen("progress", () => {
+      session.mediaReady();
+      timeline.updateBuffered();
     });
     listen("timeupdate", () => {
-      if (!options.timeline.scrubbing && options.timeline.pendingAbsolute === undefined) {
-        options.current.value = Math.min(
-          options.duration.value || Infinity,
-          options.absoluteTime(),
-        );
-      }
-      options.updateBufferedRanges();
+      timeline.followElement();
+      timeline.updateBuffered();
+    });
+    listen("seeking", () => {
+      if (timeline.pending.value === undefined) host.send("seek");
     });
     listen("durationchange", () => {
-      if (!options.duration.value && Number.isFinite(element.duration)) {
-        options.duration.value = element.duration;
-      }
+      if (!timeline.duration.value && Number.isFinite(element.duration))
+        timeline.duration.value = element.duration;
     });
-    listen("volumechange", options.syncVolumeFromElement);
+    listen("volumechange", options.onVolumeChange);
     listen("ended", () => {
-      options.clearStartupWatchdog();
-      options.current.value = options.duration.value;
-      options.emit("ended");
-      options.stopHeartbeat();
+      session.mediaPaused();
+      timeline.current.value = timeline.duration.value;
+      host.send("ended");
+      host.stopHeartbeat();
     });
     listen("error", () => {
-      if (element.error &&
-        (element.error.code === 3 || element.error.code === 4) &&
-        options.onCodecFailure(element.error.message || `Media error code ${element.error.code}`)) return;
-      if (element.error && options.timeline.pendingAbsolute === undefined) {
-        const details = element.error.message || `Media error code ${element.error.code}`;
-        options.failPlayback("Playback failed.", `Media element error: ${details}`);
-      }
+      const error = element.error;
+      if (!error) return;
+      const details = error.message || `Media error code ${error.code}`;
+      if (
+        error.code === MEDIA_ERR_DECODE ||
+        error.code === MEDIA_ERR_SRC_NOT_SUPPORTED
+      )
+        session.undecodable(details);
+      else session.fail("Playback failed.", `Media element error: ${details}`);
     });
   }
 
-  onBeforeUnmount(() => controller?.abort());
+  onScopeDispose(() => controller?.abort());
 
   return { attach };
 }

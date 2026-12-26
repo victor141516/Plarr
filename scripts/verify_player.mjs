@@ -52,6 +52,8 @@ const hdrFilter = (transfer) =>
 const CASES = {
   "h264-aac": { ext: "mkv", video: x264, audio: ["-c:a", "aac"] },
   "h264-aac-mp4": { ext: "mp4", video: x264, audio: ["-c:a", "aac"], subtitles: false },
+  // The second track plays its tone half a second later than the first.
+  "h264-two-audios": { ext: "mkv", video: x264, audio: ["-c:a", "ac3"], alternateTone: 0.5 },
   "h264-ac3-5.1": { ext: "mkv", video: x264, audio: ["-c:a", "ac3", "-ac", "6"] },
   "h264-eac3-side": { ext: "mkv", video: x264, audio: ["-af", "aformat=channel_layouts=5.1(side)", "-c:a", "eac3"] },
   "h264-flac-7.1": { ext: "mkv", video: x264, audio: ["-af", "aformat=channel_layouts=7.1", "-c:a", "flac"] },
@@ -107,8 +109,11 @@ function generate(name) {
   const maps = ["-map", "0:v"];
   let next = 1;
   if (fixture.audio) {
-    inputs.push("-f", "lavfi", "-i", `aevalsrc=if(lt(mod(t\\,1)\\,0.125)\\,0.5*sin(2*PI*1000*t)\\,0):s=48000:d=${DURATION}`);
-    maps.push("-map", `${next++}:a`);
+    const tones = [0, ...(fixture.alternateTone ? [fixture.alternateTone] : [])];
+    for (const phase of tones) {
+      inputs.push("-f", "lavfi", "-i", `aevalsrc=if(lt(mod(t+${1 - phase}\\,1)\\,0.125)\\,0.5*sin(2*PI*1000*t)\\,0):s=48000:d=${DURATION}`);
+      maps.push("-map", `${next++}:a`);
+    }
   }
   if (fixture.subtitles !== false) {
     const subtitle = path.join(options.fixtures, "player-subtitles.srt");
@@ -204,7 +209,7 @@ async function waitForPlayback(page, target, rate) {
   return { error: `did not play at ${target} s: ${JSON.stringify(last)}` };
 }
 
-async function verifyPosition(page, target, fixture, hasSubtitles) {
+async function verifyPosition(page, target, fixture, hasSubtitles, tonePhase) {
   const rate = fixture.rate ?? 24;
   const started = await waitForPlayback(page, target, rate);
   if (started.error) return started;
@@ -238,7 +243,7 @@ async function verifyPosition(page, target, fixture, hasSubtitles) {
     const tones = await page.evaluate(() => window.__verify.audio.map((tone) => tone.media));
     if (!tones.length) problems.push("no audible tone");
     else {
-      const phases = tones.map((media) => { const phase = (((media + shift) % 1) + 1) % 1; return phase > 0.5 ? phase - 1 : phase; });
+      const phases = tones.map((media) => { const phase = (((media + shift - tonePhase) % 1) + 1) % 1; return phase > 0.5 ? phase - 1 : phase; });
       toneOffset = phases.sort((left, right) => Math.abs(left) - Math.abs(right))[0];
       if (Math.abs(toneOffset) > 0.2) problems.push(`sound is ${toneOffset.toFixed(2)} s away from the picture`);
     }
@@ -271,23 +276,36 @@ for (const name of names) {
     const query = new URLSearchParams({ start: String(opening), subtitlesEnabled: "true", subtitles: "eng" });
     if (mode === "original") query.set("quality", "original");
     await page.goto(`${options.base}/#/play/${id}?${query}`);
+    let tonePhase = 0;
     for (const target of [opening, ...seeks]) {
       if (target !== opening) {
         await page.mouse.move(400, 200);
         await page.evaluate((value) => {
           const slider = document.querySelector("input.timeline");
           if (!slider) return;
+          // A slow first measurement may have reached the end of the short
+          // fixture, and seeking back from there leaves the player paused.
+          const video = document.querySelector("video");
+          const ended = video.ended;
           slider.value = String(value);
           slider.dispatchEvent(new Event("input", { bubbles: true }));
           slider.dispatchEvent(new Event("change", { bubbles: true }));
+          if (ended) void video.play().catch(() => undefined);
         }, target);
       }
-      const result = await verifyPosition(page, target, fixture, hasSubtitles);
+      const result = await verifyPosition(page, target, fixture, hasSubtitles, tonePhase);
       results.push({ case: name, mode, target, ...result, http: [...new Set(failures)] });
       const detail = result.error ?? `skew ${result.skew.toFixed(2)} s, sound ${result.toneOffset?.toFixed(2) ?? "-"} s`;
       console.log(`${result.error ? "FAIL" : "ok  "} ${name} ${mode} @${target} ${result.seconds?.toFixed(1) ?? "-"}s ${detail}${result.error && failures.length ? ` [${[...new Set(failures)].slice(0, 4).join(", ")}]` : ""}`);
       if (!result.seconds && result.error) break;
       failures.length = 0;
+      // Choose the other track once; every later seek has to keep it.
+      if (fixture.alternateTone && !tonePhase) {
+        await page.mouse.move(400, 200);
+        await page.getByRole("button", { name: "Audio tracks" }).click();
+        await page.locator(".popover button").nth(1).click();
+        tonePhase = fixture.alternateTone;
+      }
     }
     await page.close();
   }

@@ -116,7 +116,6 @@ function mountCast(adapter: MockCastAdapter) {
         ]),
         audio,
         subtitle,
-        sourceHDR: computed(() => false),
         deliveryColor: computed(() => "sdr" as const),
         pauseLocal,
         restoreLocal,
@@ -214,9 +213,11 @@ describe("Cast playback", () => {
     const player = mountCast(adapter);
     await player.cast.request();
 
-    player.cast.selectAudio(4);
+    player.audio.value = 4;
+    player.cast.reload();
     player.cast.selectQuality("720p");
-    player.cast.selectSubtitle(7);
+    player.subtitle.value = 7;
+    player.cast.updateSubtitles();
     await vi.waitFor(() => expect(adapter.loads).toHaveLength(3));
 
     expect(new URL(adapter.loads[1]!.contentId).searchParams.get("audio")).toBe(

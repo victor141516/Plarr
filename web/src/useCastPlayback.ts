@@ -33,7 +33,6 @@ interface CastPlaybackOptions {
   subtitleTracks: ComputedRef<PlayerTrack[]>;
   audio: Ref<number | undefined>;
   subtitle: Ref<number | undefined>;
-  sourceHDR: ComputedRef<boolean>;
   deliveryColor: ComputedRef<"hdr" | "sdr">;
   pauseLocal: () => void;
   restoreLocal: (position: number) => void;
@@ -103,7 +102,6 @@ export function useCastPlayback(options: CastPlaybackOptions) {
           title: options.title.value,
           quality: quality.value,
           color: options.deliveryColor.value,
-          sourceHDR: options.sourceHDR.value,
           audio: options.audio.value,
           subtitle: options.subtitle.value,
           subtitleTracks: options.subtitleTracks.value,
@@ -228,13 +226,7 @@ export function useCastPlayback(options: CastPlaybackOptions) {
     void loadAt(options.current.value, options.playing.value);
   }
 
-  function selectAudio(index: number): void {
-    options.audio.value = index;
-    void loadAt(options.current.value, options.playing.value);
-  }
-
-  function selectSubtitle(index?: number): void {
-    options.subtitle.value = index;
+  function updateSubtitles(): void {
     adapter.setActiveTracks(activeTrackIds());
   }
 
@@ -272,8 +264,7 @@ export function useCastPlayback(options: CastPlaybackOptions) {
     setVolume,
     setMuted,
     setPlaybackRate,
-    selectAudio,
-    selectSubtitle,
+    updateSubtitles,
     selectQuality,
     reload,
   };

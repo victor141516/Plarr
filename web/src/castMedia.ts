@@ -14,7 +14,6 @@ export interface CastMediaOptions {
   title: string;
   quality: CastQuality;
   color: "hdr" | "sdr";
-  sourceHDR: boolean;
   audio?: number;
   subtitle?: number;
   subtitleTracks: PlayerTrack[];
@@ -66,7 +65,6 @@ export function buildCastMediaRequest(
     start: options.start.toFixed(3),
     color: options.color,
   });
-  if (options.sourceHDR) query.set("sourceHDR", "1");
   if (options.audio !== undefined) query.set("audio", String(options.audio));
   if (options.quality !== "auto" && options.quality !== "original") {
     query.set("quality", options.quality);

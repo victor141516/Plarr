@@ -1,40 +1,37 @@
-import { computed, reactive, ref, type Ref } from "vue";
+import { computed, ref, shallowRef, type Ref } from "vue";
 import {
   absoluteTimeForMedia,
   bufferedRangesForTimeline,
   mediaTimeForAbsolute,
   type MediaRange,
 } from "./mediaTimeline";
-import type { PlaybackMode } from "./playerTypes";
 
-interface PlayerTimelineOptions {
-  video: Ref<HTMLVideoElement | null>;
-  loading: Ref<boolean>;
-  getMode: () => PlaybackMode;
-  getAutomatic: () => boolean;
-  loadAdaptiveAt: (target: number, resume: boolean) => void;
-  loadNativeHLSAt: (target: number, resume: boolean) => void;
-  loadOriginalAt: (target: number, resume: boolean, automatic: boolean) => void;
-}
+export type PlayerTimeline = ReturnType<typeof usePlayerTimeline>;
 
-export function usePlayerTimeline(options: PlayerTimelineOptions) {
+/** Tolerance for positions at the edge of a buffered range. */
+const RANGE_TOLERANCE_SECONDS = 0.15;
+
+/**
+ * Relates the clock of the media element, which restarts with every source, to
+ * the position in the programme, and holds the position a new source must reach.
+ */
+export function usePlayerTimeline(options: {
+  video: Readonly<Ref<HTMLVideoElement | null>>;
+}) {
   const current = ref(0);
   const duration = ref(0);
   const bufferedSeconds = ref(0);
   const bufferedRanges = ref<MediaRange[]>([]);
-  const timeline = reactive<{
-    offset: number;
-    mediaOrigin: number | undefined;
-    pendingAbsolute: number | undefined;
-    resumeAfterLoad: boolean;
-    scrubbing: boolean;
-  }>({
-    offset: 0,
-    mediaOrigin: 0,
-    pendingAbsolute: undefined,
-    resumeAfterLoad: false,
-    scrubbing: false,
-  });
+  const scrubbing = shallowRef(false);
+
+  /** Programme time where the source was asked to begin. */
+  const offset = shallowRef(0);
+  /** Element time that corresponds to the offset, once the media reveals it. */
+  const mediaOrigin = shallowRef<number>();
+  const seekable = shallowRef(false);
+  /** Position the source has to reach before it counts as playing. */
+  const pending = shallowRef<number>();
+  const resumeWhenReady = shallowRef(false);
 
   const playedPercent = computed(() =>
     duration.value > 0
@@ -47,160 +44,125 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
       width: `${((range.end - range.start) / duration.value) * 100}%`,
     })),
   );
-
-  // Source time shown when the media element is at zero. Subtitles and other
-  // absolute cues need it, because every seek window restarts the element clock.
+  /**
+   * Programme time shown when the media element is at zero. Subtitles and other
+   * absolute cues need it.
+   */
   const mediaZero = computed(() =>
-    timeline.mediaOrigin === undefined
+    mediaOrigin.value === undefined
       ? undefined
-      : timeline.offset - timeline.mediaOrigin,
+      : offset.value - mediaOrigin.value,
   );
 
-  // A stream-copied window starts at the keyframe before the requested time.
-  // Only the media itself knows where that is, so prefer its timestamp over the
-  // assumption that the first buffered frame is the requested position.
-  function setMediaZero(sourceSeconds: number) {
-    timeline.mediaOrigin = timeline.offset - sourceSeconds;
+  /** Starts over for a new source that must reach the target. */
+  function open(source: {
+    offset: number;
+    seekable: boolean;
+    target: number;
+    resume: boolean;
+  }): void {
+    offset.value = source.offset;
+    seekable.value = source.seekable;
+    mediaOrigin.value = source.seekable ? 0 : undefined;
+    pending.value = source.target;
+    resumeWhenReady.value = source.resume;
   }
 
-  function absoluteTime() {
-    return absoluteTimeForMedia(
-      options.video.value?.currentTime || 0,
-      timeline.offset,
-      timeline.mediaOrigin || 0,
-    );
+  // A copied source starts at the keyframe before the requested time. Only the
+  // media itself knows where that is, so prefer its timestamp over assuming
+  // that the first buffered frame is the requested position.
+  function setMediaZero(sourceSeconds: number): void {
+    mediaOrigin.value = offset.value - sourceSeconds;
   }
 
-  function rangeContains(ranges: TimeRanges, value: number) {
-    for (let index = 0; index < ranges.length; index++) {
-      if (
-        value >= ranges.start(index) - 0.15 &&
-        value <= ranges.end(index) + 0.15
-      ) {
-        return true;
-      }
-    }
-    return false;
+  function toAbsolute(mediaSeconds: number): number {
+    return absoluteTimeForMedia(mediaSeconds, offset.value, mediaOrigin.value ?? 0);
   }
 
-  function completePendingPosition() {
+  function absoluteTime(): number {
+    return toAbsolute(options.video.value?.currentTime ?? 0);
+  }
+
+  /** Moves the element to the pending position as soon as it can play there. */
+  function completePendingPosition(): boolean {
     const element = options.video.value;
-    if (!element || timeline.pendingAbsolute === undefined) return;
-    const mode = options.getMode();
-    if (
-      (mode === "adaptive" || mode === "native-hls" || mode === "original-hls") &&
-      timeline.mediaOrigin === undefined
-    ) {
-      if (!element.buffered.length) return;
-      timeline.mediaOrigin = element.buffered.start(0);
-    }
-    let local = mediaTimeForAbsolute(
-      timeline.pendingAbsolute,
-      timeline.offset,
-      timeline.mediaOrigin || 0,
-    );
-    if (mode === "original-direct") {
-      if (element.readyState < 1) return;
-    } else if (!rangeContains(element.buffered, local)) {
-      // Windows load in order, so media that begins after the requested time
-      // will never cover it. Start where it does begin instead of waiting.
-      if (!element.buffered.length || element.buffered.start(0) <= local) return;
-      local = element.buffered.start(0);
+    if (!element || pending.value === undefined) return false;
+    let local: number;
+    if (seekable.value) {
+      if (element.readyState < 1) return false;
+      local = pending.value;
+    } else {
+      if (!element.buffered.length) return false;
+      const first = element.buffered.start(0);
+      mediaOrigin.value ??= first;
+      local = mediaTimeForAbsolute(pending.value, offset.value, mediaOrigin.value);
+      if (!contains(element.buffered, local)) {
+        // Sources load in order, so media that begins after the requested time
+        // will never cover it. Start where it does begin instead of waiting.
+        if (first <= local) return false;
+        local = first;
+      }
     }
     element.currentTime = local;
-    current.value = absoluteTimeForMedia(
-      local,
-      timeline.offset,
-      timeline.mediaOrigin || 0,
-    );
-    timeline.pendingAbsolute = undefined;
-    options.loading.value = false;
-    if (timeline.resumeAfterLoad) {
-      timeline.resumeAfterLoad = false;
-      void element.play();
+    current.value = toAbsolute(local);
+    pending.value = undefined;
+    if (resumeWhenReady.value) {
+      resumeWhenReady.value = false;
+      // Browsers may forbid playback that the viewer did not start, and a new
+      // source interrupts the previous attempt. The controls show both.
+      element.play()?.catch(() => undefined);
     }
+    return true;
   }
 
-  function bufferAhead(element: HTMLVideoElement) {
-    for (let index = 0; index < element.buffered.length; index++) {
-      if (
-        element.currentTime >= element.buffered.start(index) - 0.15 &&
-        element.currentTime <= element.buffered.end(index) + 0.15
-      ) {
-        return Math.max(0, element.buffered.end(index) - element.currentTime);
-      }
-    }
-    return 0;
-  }
-
-  function updateBufferedRanges() {
+  /** Seeks inside the open source. Returns false when it has to be reopened. */
+  function seekWithinSource(target: number): boolean {
     const element = options.video.value;
+    if (!element || pending.value !== undefined) return false;
+    const local = mediaTimeForAbsolute(target, offset.value, mediaOrigin.value ?? 0);
+    const reachable =
+      seekable.value ||
+      (target >= offset.value &&
+        (contains(element.seekable, local) || contains(element.buffered, local)));
+    if (reachable) element.currentTime = local;
+    return reachable;
+  }
+
+  function clamp(position: number): number {
+    return Math.max(0, Math.min(duration.value || position, position));
+  }
+
+  function bufferAhead(): number {
+    const element = options.video.value;
+    if (!element) return 0;
+    const index = indexOfRange(element.buffered, element.currentTime);
+    return index < 0
+      ? 0
+      : Math.max(0, element.buffered.end(index) - element.currentTime);
+  }
+
+  function updateBuffered(): void {
+    const element = options.video.value;
+    bufferedSeconds.value = bufferAhead();
     if (!element || !duration.value) {
       bufferedRanges.value = [];
       return;
     }
-    const localRanges: MediaRange[] = [];
-    for (let index = 0; index < element.buffered.length; index++) {
-      localRanges.push({
+    bufferedRanges.value = bufferedRangesForTimeline(
+      Array.from({ length: element.buffered.length }, (_, index) => ({
         start: element.buffered.start(index),
         end: element.buffered.end(index),
-      });
-    }
-    bufferedRanges.value = bufferedRangesForTimeline(
-      localRanges,
+      })),
       duration.value,
-      timeline.offset,
-      timeline.mediaOrigin || 0,
+      offset.value,
+      mediaOrigin.value ?? 0,
     );
   }
 
-  function updateBufferSignal() {
-    const element = options.video.value;
-    if (element) bufferedSeconds.value = bufferAhead(element);
-    updateBufferedRanges();
-  }
-
-  function previewSeekEvent(event: Event) {
-    timeline.scrubbing = true;
-    current.value = Number((event.target as HTMLInputElement).value);
-  }
-
-  function commitSeekEvent(event: Event) {
-    timeline.scrubbing = false;
-    seek(Number((event.target as HTMLInputElement).value));
-  }
-
-  function seek(value: number) {
-    const element = options.video.value;
-    if (!element) return;
-    const target = Math.max(0, Math.min(duration.value || value, value));
-    const local = mediaTimeForAbsolute(
-      target,
-      timeline.offset,
-      timeline.mediaOrigin || 0,
-    );
-    const resume = !element.paused || timeline.resumeAfterLoad;
-    current.value = target;
-    const mode = options.getMode();
-    if (mode === "original-direct") {
-      element.currentTime = target;
-      return;
-    }
-    if (
-      target >= timeline.offset &&
-      (rangeContains(element.seekable, local) ||
-        rangeContains(element.buffered, local))
-    ) {
-      element.currentTime = local;
-      return;
-    }
-    if (mode === "original-hls" || mode === "original-remux") {
-      options.loadOriginalAt(target, resume, options.getAutomatic());
-    } else if (mode === "native-hls") {
-      options.loadNativeHLSAt(target, resume);
-    } else {
-      options.loadAdaptiveAt(target, resume);
-    }
+  /** Follows the element, unless a seek or the viewer's hand is ahead of it. */
+  function followElement(): void {
+    if (scrubbing.value || pending.value !== undefined) return;
+    current.value = Math.min(duration.value || Infinity, absoluteTime());
   }
 
   return {
@@ -208,17 +170,35 @@ export function usePlayerTimeline(options: PlayerTimelineOptions) {
     bufferAhead,
     bufferedRangeStyles,
     bufferedSeconds,
-    commitSeekEvent,
+    clamp,
     completePendingPosition,
     current,
     duration,
+    followElement,
     mediaZero,
+    open,
+    pending,
     playedPercent,
-    previewSeekEvent,
-    seek,
+    resumeWhenReady,
+    scrubbing,
+    seekWithinSource,
     setMediaZero,
-    timeline,
-    updateBufferSignal,
-    updateBufferedRanges,
+    updateBuffered,
   };
+}
+
+function indexOfRange(ranges: TimeRanges, value: number): number {
+  for (let index = 0; index < ranges.length; index++) {
+    if (
+      value >= ranges.start(index) - RANGE_TOLERANCE_SECONDS &&
+      value <= ranges.end(index) + RANGE_TOLERANCE_SECONDS
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function contains(ranges: TimeRanges, value: number): boolean {
+  return indexOfRange(ranges, value) >= 0;
 }

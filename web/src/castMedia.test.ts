@@ -14,7 +14,6 @@ const baseOptions = {
   title: "Example film",
   quality: "auto" as const,
   color: "sdr" as const,
-  sourceHDR: false,
   audio: 2,
   subtitle: 7,
   subtitleTracks: [
@@ -62,7 +61,6 @@ describe("Cast media requests", () => {
       ...baseOptions,
       quality: "original",
       color: "hdr",
-      sourceHDR: true,
     });
 
     expect(new URL(request.contentId).pathname).toBe(
@@ -70,7 +68,6 @@ describe("Cast media requests", () => {
     );
     expect(request.hlsVideoSegmentFormat).toBe("fmp4");
     expect(request.hlsSegmentFormat).toBe("fmp4");
-    expect(request.contentId).toContain("sourceHDR=1");
   });
 
   it("limits a manual Cast load to the selected rendition", () => {

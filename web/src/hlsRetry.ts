@@ -1,10 +1,15 @@
 export interface HLSNetworkErrorLike {
-  response?: { code?: number };
+  response?: { code?: number; status?: number };
   networkDetails?: { status?: number } | null;
 }
 
 export function hlsResponseStatus(error: HLSNetworkErrorLike): number {
-  return Number(error.response?.code || error.networkDetails?.status || 0);
+  return Number(
+    error.response?.code ||
+      error.response?.status ||
+      error.networkDetails?.status ||
+      0,
+  );
 }
 
 export function isExpiredHLSWindow(error: HLSNetworkErrorLike): boolean {

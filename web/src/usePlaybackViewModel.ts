@@ -1,102 +1,64 @@
-import { computed, type ComputedRef, type Ref, type ShallowRef } from "vue";
-import { isHDRVideo, resolveDeliveryColor, type ColorPreference } from "./mediaCapabilities";
+import { computed, type ComputedRef, type Ref } from "vue";
 import { originalQualityDescription } from "./originalQuality";
 import { buildPlaybackDiagnostics, diagnosticsText } from "./playbackDiagnostics";
 import { playerTitle } from "./playerPresentation";
 import type {
-  PlaybackMode,
+  PlaybackTranscodeDiagnostics,
   PlayerProbe,
   PlayerTrack,
-  QualityLevel,
-  PlaybackTranscodeDiagnostics,
 } from "./playerTypes";
+import type { PlaybackCapabilities } from "./usePlaybackCapabilities";
+import type { PlaybackSession } from "./usePlaybackSession";
 
-interface PlaybackViewModelOptions {
-  probe: ShallowRef<PlayerProbe | null>;
-  audio: Ref<number | undefined>;
-  selectedAudioTrack: ComputedRef<PlayerTrack | undefined>;
-  colorPreference: ShallowRef<ColorPreference>;
-  hdrDeliverySupported: ShallowRef<boolean>;
+/** Texts that describe the current playback to the viewer. */
+export function usePlaybackViewModel(options: {
+  probe: Readonly<Ref<PlayerProbe | null>>;
+  audio: Readonly<Ref<number | undefined>>;
+  selectedAudio: ComputedRef<PlayerTrack | undefined>;
   params: URLSearchParams;
   mediaPath: string;
-  diagnosticMode: Ref<PlaybackMode>;
-  quality: Ref<string>;
-  activeLevelIndex: Ref<number>;
-  availableLevels: Ref<QualityLevel[]>;
-  bandwidthEstimate: Ref<number>;
-  bufferedSeconds: Ref<number>;
-  diagnosticsDecision: Ref<string>;
-  transcodeDiagnostics: Ref<PlaybackTranscodeDiagnostics | null>;
-  transcodeDiagnosticsError: Ref<string>;
-  playbackIssue: Ref<string>;
-  reactiveAVSyncReconciliations: Ref<number>;
-  mp3CopyRequested: Ref<boolean>;
-  mp3FallbackUsed: Ref<boolean>;
-  mp3FallbackReason: Ref<string>;
-  isAutomatic: () => boolean;
-  canDirect: () => boolean;
-  canRemux: () => boolean;
-  canOriginalHLS: () => boolean;
-}
-
-export function usePlaybackViewModel(options: PlaybackViewModelOptions) {
-  const sourceHDR = computed(() => isHDRVideo(options.probe.value?.video));
-  const deliveryColor = computed(() =>
-    resolveDeliveryColor(
-      options.colorPreference.value,
-      sourceHDR.value,
-      options.hdrDeliverySupported.value,
-    ),
-  );
-  const originalAvailable = computed(
-    () =>
-      (!sourceHDR.value || deliveryColor.value !== "sdr") &&
-      (options.canDirect() || options.canRemux()),
-  );
-  const originalUnavailableReason = computed(() =>
-    deliveryColor.value === "sdr" && sourceHDR.value
-      ? "HDR is disabled"
-      : "Unsupported by this browser",
-  );
+  session: PlaybackSession;
+  capabilities: PlaybackCapabilities;
+  bufferedSeconds: Readonly<Ref<number>>;
+  transcode: Readonly<Ref<PlaybackTranscodeDiagnostics | null>>;
+  transcodeError: Readonly<Ref<string>>;
+}) {
+  const { capabilities, probe, session } = options;
   const originalDescription = computed(() =>
     originalQualityDescription(
-      options.probe.value,
+      probe.value,
       options.audio.value,
-      options.canDirect() && !options.canOriginalHLS(),
-      options.canOriginalHLS(),
+      capabilities.originalMode.value === "original-direct",
+      capabilities.originalMode.value === "original-hls",
     ),
   );
   const displayTitle = computed(() =>
     playerTitle(
       options.params,
-      options.probe.value?.format?.tags?.title,
+      probe.value?.format?.tags?.title,
       options.mediaPath,
     ),
   );
   const diagnosticSections = computed(() =>
     buildPlaybackDiagnostics({
-      probe: options.probe.value,
-      selectedAudio: options.selectedAudioTrack.value,
-      mode: options.diagnosticMode.value,
-      automatic: options.isAutomatic(),
-      quality: options.quality.value,
-      activeLevel:
-        options.activeLevelIndex.value >= 0
-          ? options.availableLevels.value[options.activeLevelIndex.value]
-          : undefined,
-      bandwidthEstimate: options.bandwidthEstimate.value,
+      probe: probe.value,
+      selectedAudio: options.selectedAudio.value,
+      mode: session.mode.value,
+      automatic: session.automatic.value,
+      quality: session.quality.value,
+      activeLevel: session.availableLevels.value[session.activeLevelIndex.value],
+      bandwidthEstimate: session.bandwidthEstimate.value,
       bufferSeconds: options.bufferedSeconds.value,
-      decision: options.diagnosticsDecision.value,
-      deliveryColor: deliveryColor.value,
-      sourceHDR: sourceHDR.value,
-      transcodeDiagnostics: options.transcodeDiagnostics.value,
-      transcodeDiagnosticsError: options.transcodeDiagnosticsError.value,
-      playbackIssue: options.playbackIssue.value,
-      reactiveAVSyncReconciliations:
-        options.reactiveAVSyncReconciliations.value,
-      mp3CopyRequested: options.mp3CopyRequested.value,
-      mp3FallbackUsed: options.mp3FallbackUsed.value,
-      mp3FallbackReason: options.mp3FallbackReason.value,
+      decision: session.decision.value,
+      deliveryColor: capabilities.deliveryColor.value,
+      sourceHDR: capabilities.sourceHDR.value,
+      transcodeDiagnostics: options.transcode.value,
+      transcodeDiagnosticsError: options.transcodeError.value,
+      playbackIssue: session.issue.value,
+      reactiveAVSyncReconciliations: session.syncRecoveries.value,
+      mp3CopyRequested: capabilities.copiesMP3(session.mode.value),
+      mp3FallbackUsed: capabilities.mp3FallbackReason.value !== "",
+      mp3FallbackReason: capabilities.mp3FallbackReason.value,
     }),
   );
   const diagnosticCopyText = computed(() =>
@@ -104,13 +66,9 @@ export function usePlaybackViewModel(options: PlaybackViewModelOptions) {
   );
 
   return {
-    deliveryColor,
     diagnosticCopyText,
     diagnosticSections,
     displayTitle,
-    originalAvailable,
     originalDescription,
-    originalUnavailableReason,
-    sourceHDR,
   };
 }

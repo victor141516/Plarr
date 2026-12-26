@@ -1,19 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  chooseAffordableLevel,
   chooseAutoLevel,
   effectiveAdaptiveBandwidth,
   minimumAutoLevel,
-  pinAutoLevel,
-  pinAutoLevelOnce,
-  releasePinnedAutoLevel,
-  requestAutoLevel,
   shouldUseOriginal,
 } from "./abr";
 
 const levels = [
   80_000, 180_000, 350_000, 1_000_000, 2_500_000, 5_000_000, 8_000_000,
-].map((bitrate) => ({ bitrate }));
+].map((bitrate) => ({ height: 0, bitrate }));
 
 describe("fast adaptive upgrades", () => {
   it("does not mistake cached HLS fragments for public-link capacity", () => {
@@ -42,22 +37,6 @@ describe("fast adaptive upgrades", () => {
     expect(chooseAutoLevel(levels, 1, 100_000_000, 6, new Map([[2, 2]]))).toBe(
       1,
     ));
-
-  it("selects the best affordable rung in either direction", () => {
-    expect(chooseAffordableLevel(levels, 3_000_000, 6, new Map())).toBe(3);
-    expect(chooseAffordableLevel(levels, 100_000_000, 6, new Map())).toBe(6);
-  });
-
-  it("stops before a repeatedly failing rung", () =>
-    expect(
-      chooseAffordableLevel(levels, 100_000_000, 6, new Map([[4, 2]])),
-    ).toBe(3));
-
-  it("requests one non-destructive automatic switch without manual mode", () => {
-    const controller = { autoLevelCapping: 0, nextAutoLevel: 0 };
-    requestAutoLevel(controller, 6);
-    expect(controller).toEqual({ autoLevelCapping: 6, nextAutoLevel: 6 });
-  });
 });
 
 describe("automatic original quality", () => {
@@ -79,38 +58,4 @@ describe("automatic original quality", () => {
     expect(shouldUseOriginal(20_000_000, 4_000_000, 2, 0, 100)).toBe(false));
   it("respects the cooldown after an original stream stalls", () =>
     expect(shouldUseOriginal(20_000_000, 4_000_000, 5, 200, 100)).toBe(false));
-
-  it("pins an authorized Original level until the automatic guard releases it", () => {
-    const controller = {
-      autoLevelCapping: 0,
-      nextAutoLevel: 0,
-      loadLevel: -1,
-    };
-    pinAutoLevel(controller, 7);
-    expect(controller).toEqual({
-      autoLevelCapping: 7,
-      nextAutoLevel: 7,
-      loadLevel: 7,
-    });
-    releasePinnedAutoLevel(controller);
-    expect(controller.loadLevel).toBe(-1);
-  });
-
-  it("does not schedule another hls.js switch for the same target on each ABR tick", () => {
-    let level = -1;
-    let switches = 0;
-    const controller = {
-      autoLevelCapping: 0,
-      nextAutoLevel: 0,
-    get loadLevel() { return level; },
-    set loadLevel(value: number) { level = value; switches++; },
-    };
-    let pinned = -1;
-    pinned = pinAutoLevelOnce(controller, 3, pinned);
-    pinned = pinAutoLevelOnce(controller, 3, pinned);
-    expect(pinned).toBe(3);
-    expect(switches).toBe(1);
-    pinned = pinAutoLevelOnce(controller, 5, pinned);
-    expect(switches).toBe(2);
-  });
 });
