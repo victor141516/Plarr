@@ -50,7 +50,7 @@ func adaptiveManifest(p playback, renditions []config.Rendition) string {
 	}
 	for _, rendition := range renditions {
 		fmt.Fprintf(&m, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"%s\",NAME=\"%s\"%s%s\n%s/index.m3u8%s\n",
-			rendition.VideoBitrate*115/100+audioBitrate, rendition.VideoBitrate+audioBitrate,
+			rendition.PeakBitrate()+audioBitrate, rendition.VideoBitrate+audioBitrate,
 			scaledWidth(p.source.Video, rendition.Height), rendition.Height,
 			strings.Join(codecs, ","), rendition.Label, audioGroup, videoRange,
 			rendition.Label, query)

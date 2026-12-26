@@ -26,13 +26,14 @@ test fixture. No test may depend on its title, path, bytes, or metadata.
 
 ## Existing coverage
 
-`scripts/verify_playback.py` already creates eight-second flash/tone fixtures,
-serves them through a real Plarr instance, records the resulting HLS output,
-and measures A/V offset and drift. It currently covers stream copy,
+A first script, since replaced by `scripts/verify_playback_matrix.py`, created
+eight-second flash/tone fixtures, served them through a real Plarr instance,
+recorded the resulting HLS output, and measured A/V offset and drift. It
+covered stream copy,
 compatibility audio transcoding, audio/video transcoding, HDR-to-SDR,
 HDR preservation, zero-time starts, and one non-keyframe seek.
 
-The existing suite remains useful, but it has important blind spots:
+It had important blind spots:
 
 - It uses one output rendition (`720p`).
 - Its source GOP is regular and close to the audio segment cadence.

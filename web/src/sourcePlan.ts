@@ -11,7 +11,7 @@ export function deliveryOf(mode: PlaybackMode): Delivery {
 }
 
 export interface SourceRequest {
-  delivery: Delivery;
+  mode: PlaybackMode;
   target: number;
   generation: number;
   mediaBase: string;
@@ -20,13 +20,10 @@ export interface SourceRequest {
   color: "hdr" | "sdr";
   audio?: number;
   copyMP3: boolean;
-  /** Container for Original, best first. */
-  original: "original-hls" | "original-direct" | "original-remux";
 }
 
 /** Everything that differs between the ways of opening a source. */
 export interface SourcePlan {
-  mode: PlaybackMode;
   url: string;
   /** Programme time where the source begins. */
   offset: number;
@@ -38,9 +35,8 @@ export interface SourcePlan {
 
 /** Decides what to load to play a programme from one position. */
 export function planSource(request: SourceRequest): SourcePlan {
-  const mode =
-    request.delivery === "original" ? request.original : request.delivery;
-  const adaptive = request.delivery !== "original";
+  const { mode } = request;
+  const adaptive = deliveryOf(mode) !== "original";
   const offset =
     mode === "original-direct"
       ? 0
@@ -65,7 +61,6 @@ export function planSource(request: SourceRequest): SourcePlan {
     "original-direct": "original",
   }[mode];
   return {
-    mode,
     url: playbackURL(
       `${request.mediaBase}/${path}?${query}`,
       request.playbackToken,

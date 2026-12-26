@@ -53,9 +53,9 @@ describe("automatic original quality", () => {
       shouldUseOriginal(150_000_000, 63_000_000, 5, 0, 100, 0),
     ).toBe(false));
   it("uses original when measured bandwidth has a 50% margin", () =>
-    expect(shouldUseOriginal(6_000_000, 4_000_000, 5, 0, 100)).toBe(true));
+    expect(shouldUseOriginal(6_000_000, 4_000_000, 5, 0, 100, 6_000_000)).toBe(true));
   it("waits for a useful buffer before leaving adaptive HLS", () =>
-    expect(shouldUseOriginal(20_000_000, 4_000_000, 2, 0, 100)).toBe(false));
+    expect(shouldUseOriginal(20_000_000, 4_000_000, 2, 0, 100, 20_000_000)).toBe(false));
   it("respects the cooldown after an original stream stalls", () =>
-    expect(shouldUseOriginal(20_000_000, 4_000_000, 5, 200, 100)).toBe(false));
+    expect(shouldUseOriginal(20_000_000, 4_000_000, 5, 200, 100, 20_000_000)).toBe(false));
 });

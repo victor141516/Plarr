@@ -173,8 +173,7 @@ func strategyErrorSummary(err error) string {
 		if line == "" {
 			continue
 		}
-		const prefix = "FFmpeg failed: "
-		line = strings.TrimPrefix(line, prefix)
+		line = strings.TrimPrefix(line, ffmpegFailure)
 		if len(line) > 240 {
 			line = line[:237] + "..."
 		}

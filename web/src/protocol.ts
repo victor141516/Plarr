@@ -10,7 +10,6 @@ export type PlarrEventType =
   | "page-hidden"
   | "audio-track-changed"
   | "subtitle-track-changed"
-  | "subtitles-enabled"
   | "subtitles-disabled"
   | "automatic-rendition-changed"
   | "manual-quality-changed"

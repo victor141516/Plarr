@@ -12,17 +12,11 @@ import (
 	"github.com/victor141516/Plarr/internal/config"
 )
 
-// Change a version whenever the output of its lane changes, so that windows
-// written by an earlier release are not reused.
-const (
-	adaptiveVideoVersion = "hls-v15-atomic"
-	adaptiveAudioVersion = "audio-hls-v14-atomic"
-	originalVersion      = "original-av-hls-v8-atomic"
-)
-
 // ErrWindowExpired tells the player to reopen at its current position, because
 // the window it was watching was interrupted and cannot be continued.
 var ErrWindowExpired = errors.New("HLS generation window expired")
+
+var errInvalidHeight = errors.New("invalid rendition height")
 
 // ErrNoSuchSegment means that a window does not and will not have a segment.
 var ErrNoSuchSegment = errors.New("no such segment")
@@ -67,7 +61,7 @@ func (w AdaptiveVideo) suffix() string {
 }
 
 func (w AdaptiveVideo) identity() []string {
-	return []string{adaptiveVideoVersion, w.Rendition.Label, string(w.Color)}
+	return []string{"adaptive-video", w.Rendition.Label, string(w.Color)}
 }
 
 func (w AdaptiveVideo) summary() *PlaybackStrategyDiagnostics {
@@ -81,11 +75,13 @@ func (w AdaptiveVideo) summary() *PlaybackStrategyDiagnostics {
 
 func (w AdaptiveVideo) write(ctx context.Context, m *Manager, out windowFiles, trace *strategyTrace) error {
 	if w.Rendition.Height <= 0 {
-		return errors.New("invalid source resolution")
+		return errInvalidHeight
 	}
 	job := videoJob{source: w.Source, height: w.Rendition.Height, color: w.Color}
 	return m.hardware.encode(ctx, "transcode", job, trace, func(s videoStrategy) (bool, error) {
 		// A failed attempt may have left segments that the next must not mix in.
+		// Starting over is safe even if some were delivered, because every
+		// strategy cuts the same segments.
 		if err := out.reset(); err != nil {
 			return false, err
 		}
@@ -106,7 +102,7 @@ func (w AdaptiveVideo) args(s videoStrategy, out windowFiles) []string {
 		"-bf", "0",
 		"-flags", "+cgop",
 	)
-	args = append(args, bitrateArgs(w.Rendition.VideoBitrate)...)
+	args = append(args, bitrateArgs(w.Rendition)...)
 	// Every rendition cuts its segments on one grid measured from the window
 	// start, whatever the keyframes of the source.
 	args = append(args, "-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", hlsSegmentSeconds))
@@ -118,11 +114,11 @@ func (w AdaptiveVideo) args(s videoStrategy, out windowFiles) []string {
 	return append(args, hlsOutputArgs(out, w.Start)...)
 }
 
-func bitrateArgs(bitrate int) []string {
+func bitrateArgs(r config.Rendition) []string {
 	return []string{
-		"-b:v", strconv.Itoa(bitrate),
-		"-maxrate", strconv.Itoa(bitrate * 115 / 100),
-		"-bufsize", strconv.Itoa(bitrate * 2),
+		"-b:v", strconv.Itoa(r.VideoBitrate),
+		"-maxrate", strconv.Itoa(r.PeakBitrate()),
+		"-bufsize", strconv.Itoa(r.VideoBitrate * 2),
 	}
 }
 
@@ -143,7 +139,7 @@ func (w AdaptiveAudio) suffix() string {
 }
 
 func (w AdaptiveAudio) identity() []string {
-	return []string{adaptiveAudioVersion, w.Audio.mode(), strconv.Itoa(w.Audio.Index)}
+	return []string{"adaptive-audio", w.Audio.mode(), strconv.Itoa(w.Audio.Index)}
 }
 
 func (w AdaptiveAudio) write(ctx context.Context, m *Manager, out windowFiles, _ *strategyTrace) error {
@@ -170,8 +166,8 @@ func (w AdaptiveAudio) args(out windowFiles) []string {
 // fragments, so a single muxer owns the timeline of both.
 type Original struct {
 	Position
-	VideoCodec string
-	Audio      AudioPlan
+	Video VideoSource
+	Audio AudioPlan
 }
 
 func (Original) lane() lane                            { return laneVideo }
@@ -179,7 +175,7 @@ func (Original) suffix() string                        { return fragmentSuffix }
 func (Original) summary() *PlaybackStrategyDiagnostics { return nil }
 
 func (w Original) identity() []string {
-	return []string{originalVersion, w.Audio.mode(), strconv.Itoa(w.Audio.Index)}
+	return []string{"original", w.Audio.mode(), strconv.Itoa(w.Audio.Index)}
 }
 
 func (w Original) write(ctx context.Context, m *Manager, out windowFiles, _ *strategyTrace) error {
@@ -190,15 +186,15 @@ func (w Original) args(out windowFiles) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
 	args = append(args, keyframeSeekArgs(w.Path, w.Start)...)
 	args = append(args, "-i", w.Path)
-	args = append(args, copiedVideoArgs(w.VideoCodec, w.Audio, w.Start)...)
+	args = append(args, copiedVideoArgs(w.Video, w.Audio, w.Start)...)
 	return append(args, hlsOutputArgs(out, w.Start)...)
 }
 
 // copiedVideoArgs keeps the source video and delivers the audio beside it.
-func copiedVideoArgs(videoCodec string, audio AudioPlan, start float64) []string {
+func copiedVideoArgs(video VideoSource, audio AudioPlan, start float64) []string {
 	args := append([]string{"-map", "0:V:0"}, audio.mapArgs()...)
 	args = append(args, "-c:v", "copy")
-	if videoCodec == "hevc" {
+	if video.codec == "hevc" {
 		args = append(args, "-tag:v", "hvc1") // Safari rejects hev1
 	}
 	return append(args, audio.codecArgs(start)...)
@@ -221,7 +217,7 @@ func (m *Manager) Playlist(ctx context.Context, session string, w Window) (strin
 	}
 	trace := m.traces.begin(session, files.key, w.summary())
 	if files.state() == windowComplete {
-		m.jobs.pin(session, w.lane(), files.key)
+		m.jobs.watchComplete(session, w.lane(), files.key)
 		trace.cached()
 		now := time.Now()
 		_ = os.Chtimes(files.playlist, now, now)
@@ -273,8 +269,17 @@ func (m *Manager) ensureSegment(ctx context.Context, session string, w Window, f
 	if files.state() == windowComplete {
 		return ErrNoSuchSegment
 	}
-	if _, err := m.Playlist(ctx, session, w); err != nil {
-		return err
+	// A late request for a window that the session has left must not bring the
+	// session back to it, so a running writer is only waited for.
+	writing, err := m.jobs.waitForFile(ctx, files.key, path)
+	if !writing {
+		if _, err := m.Playlist(ctx, session, w); err != nil {
+			return err
+		}
+		_, err = m.jobs.waitForFile(ctx, files.key, path)
 	}
-	return m.jobs.waitForFile(ctx, files.key, path)
+	if err == nil && !fileExists(path) || errors.Is(err, errNothingProduced) {
+		return ErrNoSuchSegment
+	}
+	return err
 }

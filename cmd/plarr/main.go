@@ -29,20 +29,32 @@ func main() {
 		log.Error("cache startup cleanup failed", "error", err)
 		os.Exit(1)
 	}
-	transcoder := transcode.New(transcode.Options{FFmpeg: cfg.FFmpegPath, Cache: cacheManager, Hardware: cfg.Hardware, PreviewCPUPercent: cfg.PreviewCPUPercent, Log: log})
+	transcoder := transcode.New(transcode.Options{
+		FFmpeg:            cfg.FFmpegPath,
+		Cache:             cacheManager,
+		Hardware:          cfg.Hardware,
+		PreviewCPUPercent: cfg.PreviewCPUPercent,
+		Log:               log,
+	})
 	app := &server.Server{Config: cfg, Media: media.Resolver{Root: cfg.MediaRoot}, Probe: probe.New(cfg.FFprobePath), Transcode: transcoder, Log: log}
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	failed := false
 	go func() {
+		defer stop()
 		log.Info("Plarr listening", "address", cfg.ListenAddr, "publicOrigin", cfg.PublicOrigin, "mediaRoot", cfg.MediaRoot)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("HTTP server failed", "error", err)
-			stop()
+			failed = true
 		}
 	}()
 	<-ctx.Done()
 	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
+	transcoder.Close()
+	if failed {
+		os.Exit(1)
+	}
 }

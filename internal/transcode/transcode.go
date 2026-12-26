@@ -35,6 +35,7 @@ type Manager struct {
 	hardware *hardware
 	traces   *strategyTraces
 	jobs     *registry
+	single   *fileCache // subtitles and thumbnails
 	previews *previews
 	log      *slog.Logger
 }
@@ -42,16 +43,21 @@ type Manager struct {
 func New(o Options) *Manager {
 	jobs := newRegistry(o.Cache, o.Log)
 	hw := detectHardware(o.FFmpeg, o.Hardware, o.Log)
+	single := newFileCache(o.Cache, jobs.evict)
 	return &Manager{
 		ffmpeg:   newFFmpeg(o.FFmpeg),
 		cache:    o.Cache,
 		hardware: hw,
 		traces:   newStrategyTraces(),
 		jobs:     jobs,
-		previews: newPreviews(o, hw, jobs),
+		single:   single,
+		previews: newPreviews(o, hw, jobs, single),
 		log:      o.Log,
 	}
 }
+
+// Close stops all background work. The manager cannot be used afterwards.
+func (m *Manager) Close() { m.jobs.close() }
 
 func (m *Manager) Capabilities() map[string]any { return m.hardware.capabilities() }
 
@@ -71,7 +77,7 @@ func (m *Manager) StrategyDiagnostics(session string) PlaybackStrategyDiagnostic
 // Subtitle converts one embedded subtitle stream to WebVTT.
 func (m *Manager) Subtitle(ctx context.Context, path string, index int) (string, error) {
 	key := cacheKey(path, "subtitle", strconv.Itoa(index))
-	return m.jobs.file(ctx, key, ".vtt", func(target string) error {
+	return m.single.get(ctx, key, ".vtt", func(target string) error {
 		return m.ffmpeg(ctx, []string{
 			"-hide_banner", "-loglevel", "error", "-y",
 			"-i", path, "-map", "0:" + strconv.Itoa(index), "-f", "webvtt", target,

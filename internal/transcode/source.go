@@ -10,6 +10,8 @@ import (
 // VideoSource holds the source properties that decide how its video is encoded.
 type VideoSource struct {
 	HDR      bool
+	height   int
+	codec    string
 	transfer string
 	shape    string
 }
@@ -20,6 +22,8 @@ func DescribeVideo(stream *probe.Stream) VideoSource {
 	}
 	return VideoSource{
 		HDR:      probe.IsHDR(stream),
+		height:   stream.Height,
+		codec:    strings.ToLower(stream.CodecName),
 		transfer: strings.ToLower(stream.ColorTransfer),
 		shape:    fmt.Sprintf("%s/%s/%dx%d", stream.CodecName, stream.PixFmt, stream.Width, stream.Height),
 	}

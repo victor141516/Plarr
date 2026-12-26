@@ -1,9 +1,8 @@
 package transcode
 
 import (
-	"bytes"
 	"context"
-	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -113,27 +112,8 @@ func cpusetCPUCapacity(path string) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	count := 0
-	for _, part := range strings.Split(strings.TrimSpace(string(raw)), ",") {
-		bounds := strings.Split(strings.TrimSpace(part), "-")
-		if len(bounds) == 0 || len(bounds) > 2 || bounds[0] == "" {
-			return 0, false
-		}
-		start, startErr := strconv.Atoi(bounds[0])
-		end := start
-		if len(bounds) == 2 {
-			var endErr error
-			end, endErr = strconv.Atoi(bounds[1])
-			if endErr != nil {
-				return 0, false
-			}
-		}
-		if startErr != nil || end < start {
-			return 0, false
-		}
-		count += end - start + 1
-	}
-	return float64(count), count > 0
+	cpus, ok := parseCPUList(string(raw))
+	return float64(len(cpus)), ok
 }
 
 func allowedCPUIDs() []int {
@@ -188,45 +168,27 @@ func formatCPUList(cpus []int) string {
 	return strings.Join(parts, ",")
 }
 
-func (p *previews) command(ctx context.Context, args []string) *exec.Cmd {
-	if !p.resources.limiterAvailable {
-		cmd := exec.CommandContext(ctx, p.binary, args...)
-		configureProcessGroup(cmd)
-		return cmd
+// limitedFFmpeg runs FFmpeg on a small share of the machine: with the lowest
+// priority, on few CPUs, and paused part of the time.
+func (r previewResources) limitedFFmpeg(binary string) ffmpegRunner {
+	return func(ctx context.Context, args []string, stdout io.Writer) error {
+		throttle, stopThrottle := context.WithCancel(ctx)
+		defer stopThrottle()
+		return runFFmpeg(ctx, r.command(ctx, binary, args), stdout, func(pid int) {
+			if r.limiterAvailable {
+				throttleProcessGroup(throttle, pid, r.activeTime, r.idleTime)
+			}
+		})
 	}
-	commandArgs := []string{"-n", "19", p.resources.ionicePath, "-c", "3", p.resources.tasksetPath, "--cpu-list", p.resources.cpuList, p.binary}
-	commandArgs = append(commandArgs, args...)
-	cmd := exec.CommandContext(ctx, p.resources.nicePath, commandArgs...)
+}
+
+func (r previewResources) command(ctx context.Context, binary string, args []string) *exec.Cmd {
+	command := []string{binary}
+	if r.limiterAvailable {
+		command = []string{r.nicePath, "-n", "19", r.ionicePath, "-c", "3", r.tasksetPath, "--cpu-list", r.cpuList, binary}
+	}
+	command = append(command, args...)
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	configureProcessGroup(cmd)
 	return cmd
-}
-
-func (p *previews) run(ctx context.Context, args []string) error {
-	cmd := p.command(ctx, args)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	stopThrottle, err := p.start(ctx, cmd)
-	if err != nil {
-		return err
-	}
-	defer stopThrottle()
-	if err := cmd.Wait(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("FFmpeg preview failed: %w: %s", err, strings.TrimSpace(output.String()))
-	}
-	return nil
-}
-
-func (p *previews) start(ctx context.Context, cmd *exec.Cmd) (context.CancelFunc, error) {
-	if err := cmd.Start(); err != nil {
-		return func() {}, err
-	}
-	throttleContext, stopThrottle := context.WithCancel(ctx)
-	if p.resources.limiterAvailable {
-		throttleProcessGroup(throttleContext, cmd.Process.Pid, p.resources.activeTime, p.resources.idleTime)
-	}
-	return stopThrottle, nil
 }

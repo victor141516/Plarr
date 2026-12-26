@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"sync"
+	"time"
 )
 
 var errStaleGeneration = errors.New("playback generation has been replaced")
@@ -12,9 +13,18 @@ var errStaleGeneration = errors.New("playback generation has been replaced")
 // and cannot disturb the current one. Zero means the client does not use them.
 type generations struct {
 	mu       sync.Mutex
-	current  map[string]uint64
-	switched map[string]uint64
+	sessions map[string]*openSource
 }
+
+type openSource struct {
+	generation uint64
+	switched   bool // the previous source has been stopped
+	seen       time.Time
+}
+
+// Players that vanish never say goodbye. Forgetting one that comes back is
+// harmless: its next master opens a source again.
+const forgottenAfter = 24 * time.Hour
 
 // open makes a generation current, unless a newer one already is.
 func (g *generations) open(session string, generation uint64) error {
@@ -23,14 +33,32 @@ func (g *generations) open(session string, generation uint64) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if generation < g.current[session] {
+	now := time.Now()
+	current := g.sessions[session]
+	if current == nil {
+		g.forgetOldLocked(now)
+		current = &openSource{}
+		g.sessions[session] = current
+	}
+	if generation < current.generation {
 		return errStaleGeneration
 	}
-	if g.current == nil {
-		g.current = map[string]uint64{}
+	if generation > current.generation {
+		current.generation, current.switched = generation, false
 	}
-	g.current[session] = generation
+	current.seen = now
 	return nil
+}
+
+func (g *generations) forgetOldLocked(now time.Time) {
+	if g.sessions == nil {
+		g.sessions = map[string]*openSource{}
+	}
+	for session, source := range g.sessions {
+		if now.Sub(source.seen) > forgottenAfter {
+			delete(g.sessions, session)
+		}
+	}
 }
 
 func (g *generations) check(session string, generation uint64) error {
@@ -39,10 +67,17 @@ func (g *generations) check(session string, generation uint64) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if generation != g.current[session] {
-		return errStaleGeneration
+	_, err := g.currentLocked(session, generation)
+	return err
+}
+
+func (g *generations) currentLocked(session string, generation uint64) (*openSource, error) {
+	current := g.sessions[session]
+	if current == nil || current.generation != generation {
+		return nil, errStaleGeneration
 	}
-	return nil
+	current.seen = time.Now()
+	return current, nil
 }
 
 // switchSource stops the previous source of a session, once per generation:
@@ -56,16 +91,11 @@ func (g *generations) switchSource(session string, generation uint64, stop func(
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if generation != g.current[session] {
-		return errStaleGeneration
+	current, err := g.currentLocked(session, generation)
+	if err != nil || current.switched {
+		return err
 	}
-	if g.switched[session] == generation {
-		return nil
-	}
-	if g.switched == nil {
-		g.switched = map[string]uint64{}
-	}
-	g.switched[session] = generation
+	current.switched = true
 	stop(session)
 	return nil
 }
@@ -73,6 +103,5 @@ func (g *generations) switchSource(session string, generation uint64, stop func(
 func (g *generations) forget(session string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.current, session)
-	delete(g.switched, session)
+	delete(g.sessions, session)
 }

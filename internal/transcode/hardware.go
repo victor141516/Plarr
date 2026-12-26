@@ -27,9 +27,10 @@ type hardware struct {
 	filters    map[string]bool
 	renderNode bool
 	log        *slog.Logger
-
-	mu     sync.Mutex
-	failed map[string]bool
+	// A device that rejects one kind of video usually still handles the rest:
+	// one 10-bit H.264 file or one tiny portrait rendition must not send every
+	// other title to the CPU. Failures are therefore remembered per workload.
+	failed failures
 }
 
 var (
@@ -45,7 +46,6 @@ func detectHardware(ffmpeg string, configured []string, log *slog.Logger) *hardw
 		filters:    listedByFFmpeg(ffmpeg, "-filters", usedFilters),
 		renderNode: err == nil,
 		log:        log,
-		failed:     map[string]bool{},
 	}
 }
 
@@ -81,19 +81,36 @@ func (h *hardware) enabled(name string) bool {
 	return false
 }
 
-// A device that rejects one kind of video usually still handles the rest: one
-// 10-bit H.264 file or one tiny portrait rendition must not send every other
-// title to the CPU. Failures are therefore remembered per workload.
-func (h *hardware) hasFailed(strategy, workload string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.failed[strategy+"|"+workload]
+// scalesWithCUDA reports whether frames can be shrunk without leaving the GPU.
+func (h *hardware) scalesWithCUDA() bool { return h.enabled("nvidia") && h.filters["scale_cuda"] }
+
+// failures remembers what did not work, for the lifetime of the process.
+type failures struct {
+	mu    sync.Mutex
+	known map[failure]bool
 }
 
-func (h *hardware) rememberFailure(strategy, workload string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.failed[strategy+"|"+workload] = true
+type failure struct{ strategy, subject string }
+
+func (f *failures) has(strategy, subject string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.known[failure{strategy, subject}]
+}
+
+func (f *failures) remember(strategy, subject string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.known == nil {
+		f.known = map[failure]bool{}
+	}
+	f.known[failure{strategy, subject}] = true
+}
+
+func (f *failures) forget(strategy, subject string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.known, failure{strategy, subject})
 }
 
 // encode tries the strategies for a job from fastest to safest until one works.
@@ -101,9 +118,10 @@ func (h *hardware) rememberFailure(strategy, workload string) {
 // with another strategy would corrupt it.
 func (h *hardware) encode(ctx context.Context, operation string, job videoJob, trace *strategyTrace, try func(videoStrategy) (committed bool, err error)) error {
 	workload := job.workload()
+	var rejected []string
 	var last error
 	for _, strategy := range h.strategies(job) {
-		if h.hasFailed(strategy.name, workload) {
+		if h.failed.has(strategy.name, workload) {
 			trace.skipped(strategy.name)
 			continue
 		}
@@ -111,7 +129,7 @@ func (h *hardware) encode(ctx context.Context, operation string, job videoJob, t
 		committed, err := try(strategy)
 		if err == nil {
 			trace.succeeded()
-			h.log.Info("FFmpeg video path selected", "operation", operation, "backend", strategy.name)
+			h.log.Info("FFmpeg video finished", "operation", operation, "backend", strategy.name)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -123,11 +141,16 @@ func (h *hardware) encode(ctx context.Context, operation string, job videoJob, t
 			return err
 		}
 		last = err
-		// The CPU path has no alternative, so a failure there is about the file.
-		if strategy.name != cpuStrategy {
-			h.rememberFailure(strategy.name, workload)
-			h.log.Warn("FFmpeg video path unavailable; trying fallback", "operation", operation, "backend", strategy.name, "error", err)
+		if strategy.name == cpuStrategy {
+			// Nothing can encode this file, so it says nothing about the devices.
+			for _, name := range rejected {
+				h.failed.forget(name, workload)
+			}
+			break
 		}
+		h.failed.remember(strategy.name, workload)
+		rejected = append(rejected, strategy.name)
+		h.log.Warn("FFmpeg video path unavailable; trying fallback", "operation", operation, "backend", strategy.name, "error", err)
 	}
 	return last
 }

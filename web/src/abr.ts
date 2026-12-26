@@ -41,14 +41,13 @@ export function chooseAutoLevel(
   // Switching starts a new FFmpeg rendition and retires the old writer. Keep
   // enough of the old rendition buffered to cover a cold transcode startup.
   if (bufferSeconds < 6) return current;
-  const usable = bandwidth * (bufferSeconds < 4 ? 0.72 : 0.82);
+  const usable = bandwidth * 0.82;
   let affordable = current;
   for (let index = current + 1; index < levels.length; index++) {
     if (levels[index]!.bitrate <= usable && (failed.get(index) || 0) < 2)
       affordable = index;
     else break;
   }
-  if (affordable <= current) return current;
   return affordable;
 }
 
@@ -57,8 +56,8 @@ export function shouldUseOriginal(
   sourceBitrate: number,
   bufferSeconds: number,
   blockedUntil: number,
-  now = Date.now(),
-  independentBandwidth = bandwidth,
+  now: number,
+  independentBandwidth: number,
 ) {
   return (
     sourceBitrate > 0 &&

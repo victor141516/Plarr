@@ -20,20 +20,7 @@ func testRegistry(t *testing.T, cacheLimit int64) *registry {
 	t.Helper()
 	r := newRegistry(cache.New(t.TempDir(), cacheLimit), discardLog)
 	r.idle = time.Minute
-	t.Cleanup(func() {
-		r.mu.Lock()
-		var running []*job
-		for _, j := range r.running {
-			if j.cancel != nil {
-				j.cancel()
-			}
-			running = append(running, j)
-		}
-		r.mu.Unlock()
-		for _, j := range running {
-			<-j.done
-		}
-	})
+	t.Cleanup(r.close)
 	return r
 }
 
@@ -121,6 +108,28 @@ func TestStartingAnotherVideoWindowStopsOnlyThePreviousVideo(t *testing.T) {
 	expectStopped(t, audio, "closing the session left its audio running")
 }
 
+func TestSwitchingToAFinishedWindowStopsThePreviousWriter(t *testing.T) {
+	r := testRegistry(t, 1<<30)
+	stopped := startWriter(t, r, "viewer", laneVideo, "first")
+	publish(t, r.window("cached"), "#EXT-X-ENDLIST\n")
+	r.watchComplete("viewer", laneVideo, "cached")
+	expectStopped(t, stopped, "an abandoned window kept its encoder")
+}
+
+func TestReturningToAWindowKeepsItProtected(t *testing.T) {
+	r := testRegistry(t, 0)
+	for _, key := range []string{"a", "b", "a", "c"} {
+		if !fileExists(r.window(key).playlist) {
+			publish(t, r.window(key), "#EXT-X-ENDLIST\n")
+		}
+		r.watchComplete("viewer", laneVideo, key)
+	}
+	r.evict()
+	if !fileExists(r.window("a").playlist) || fileExists(r.window("b").dir) {
+		t.Fatal("the previous window was evicted instead of the oldest")
+	}
+}
+
 func TestSharedWriterStopsWithItsLastViewer(t *testing.T) {
 	r := testRegistry(t, 1<<30)
 	stopped := startWriter(t, r, "a", laneVideo, "shared")
@@ -198,7 +207,7 @@ func TestWatchedWindowsAreNotEvicted(t *testing.T) {
 	exists := func(key string) bool { return fileExists(r.window(key).playlist) }
 	for _, key := range []string{"first", "second", "third"} {
 		publish(t, r.window(key), "#EXT-X-ENDLIST\n")
-		r.pin("viewer", laneVideo, key)
+		r.watchComplete("viewer", laneVideo, key)
 	}
 	r.evict()
 	if exists("first") {
@@ -246,47 +255,12 @@ func TestWaitForFileReportsWhyTheFileNeverCame(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		result <- r.waitForFile(context.Background(), "window", filepath.Join(files.dir, "segment-00001.ts"))
+		_, err := r.waitForFile(context.Background(), "window", filepath.Join(files.dir, "segment-00001.ts"))
+		result <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
 	close(fail)
 	if err := <-result; !errors.Is(err, want) {
 		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestFileIsNeverServedHalfWrittenAndOutlivesACanceledRequest(t *testing.T) {
-	r := testRegistry(t, 1<<30)
-	started := make(chan struct{})
-	first := make(chan error, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		_, err := r.file(ctx, "subtitle", ".vtt", func(target string) error {
-			_ = os.WriteFile(target, []byte("half"), 0o640)
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		})
-		first <- err
-	}()
-	<-started
-	second := make(chan string, 1)
-	go func() {
-		path, err := r.file(context.Background(), "subtitle", ".vtt", func(target string) error {
-			return os.WriteFile(target, []byte("complete"), 0o640)
-		})
-		if err != nil {
-			t.Error(err)
-		}
-		second <- path
-	}()
-	time.Sleep(30 * time.Millisecond)
-	cancel()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled request returned %v", err)
-	}
-	contents, err := os.ReadFile(<-second)
-	if err != nil || string(contents) != "complete" {
-		t.Fatalf("waiting request received %q, %v", contents, err)
 	}
 }

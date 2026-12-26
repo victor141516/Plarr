@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
-	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,7 +27,6 @@ const (
 	laneVideo   lane = "video"
 	laneAudio   lane = "audio"
 	lanePreview lane = "preview"
-	laneNone    lane = ""
 )
 
 // job is one running writer. It belongs to its cache key, not to whoever asked
@@ -52,7 +53,7 @@ type windowPin struct {
 	release func()
 }
 
-// registry tracks running jobs, session leases and cache pins. They change
+// registry tracks background jobs, session leases and cache pins. They change
 // together, so one mutex guards them all. Lock order: registry, then cache.
 // Cache.Evict must never run while holding the registry.
 type registry struct {
@@ -156,6 +157,7 @@ func (r *registry) pinLocked(session string, in lane, key string) {
 	oldest, count := -1, 0
 	for index, pin := range l.pins {
 		if pin.key == key {
+			l.pins = append(slices.Delete(l.pins, index, index+1), pin) // watched last
 			return
 		}
 		if pin.lane == in {
@@ -167,14 +169,16 @@ func (r *registry) pinLocked(session string, in lane, key string) {
 	}
 	if count >= 2 {
 		l.pins[oldest].release()
-		l.pins = append(l.pins[:oldest], l.pins[oldest+1:]...)
+		l.pins = slices.Delete(l.pins, oldest, oldest+1)
 	}
 	l.pins = append(l.pins, windowPin{lane: in, key: key, release: r.cache.Acquire(key)})
 }
 
-func (r *registry) pin(session string, in lane, key string) {
+// watchComplete makes the session follow a window that no longer needs a writer.
+func (r *registry) watchComplete(session string, in lane, key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.leaveLaneLocked(session, in, key)
 	r.pinLocked(session, in, key)
 }
 
@@ -250,6 +254,10 @@ func (r *registry) join(ctx context.Context, session string, in lane, files wind
 
 var errNothingProduced = errors.New("generation finished without the expected output")
 
+// ErrInterrupted means that the work was stopped because its viewers left while
+// this request was still waiting for it.
+var ErrInterrupted = errors.New("generation was interrupted")
+
 func (r *registry) waitUntil(ctx context.Context, j *job, ready func() bool) error {
 	ticker := time.NewTicker(publishPoll)
 	defer ticker.Stop()
@@ -263,6 +271,9 @@ func (r *registry) waitUntil(ctx context.Context, j *job, ready func() bool) err
 		case <-j.done:
 			if ready() {
 				return nil
+			}
+			if errors.Is(j.err, context.Canceled) {
+				return ErrInterrupted
 			}
 			if j.err != nil {
 				return j.err
@@ -279,16 +290,14 @@ func (r *registry) find(key string) *job {
 	return r.running[key]
 }
 
-// waitForFile waits for a file that the job for key is expected to publish.
-func (r *registry) waitForFile(ctx context.Context, key, path string) error {
+// waitForFile waits for a file that the job for key should publish. It reports
+// whether there was such a job; without one, nobody is going to write the file.
+func (r *registry) waitForFile(ctx context.Context, key, path string) (writing bool, err error) {
 	j := r.find(key)
 	if j == nil {
-		if fileExists(path) {
-			return nil
-		}
-		return errNothingProduced
+		return false, nil
 	}
-	return r.waitUntil(ctx, j, func() bool { return fileExists(path) })
+	return true, r.waitUntil(ctx, j, func() bool { return fileExists(path) })
 }
 
 // retireInterrupted discards a partial window that nobody is writing any more.
@@ -300,73 +309,36 @@ func (r *registry) retireInterrupted(files windowFiles) bool {
 	if r.running[files.key] != nil || files.state() != windowPlayable {
 		return false
 	}
-	if err := os.RemoveAll(files.dir); err != nil {
+	// Deleting a long window takes a while. Renaming it is enough to retire it,
+	// so the registry stays available meanwhile.
+	retired := files.dir + ".retired-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := os.Rename(files.dir, retired); err != nil {
 		r.log.Warn("interrupted HLS window could not be retired", "operation", "hls.retire", "cacheKey", files.key, "error", err)
 		return false
 	}
+	go os.RemoveAll(retired)
 	return true
 }
 
-// file returns a cached single-file result, producing it at most once at a
-// time. Requests share the work, and one of them giving up does not fail the
-// others.
-func (r *registry) file(ctx context.Context, key, extension string, produce func(target string) error) (string, error) {
-	target := filepath.Join(r.cache.Root, key+extension)
-	for {
-		if fileExists(target) {
-			now := time.Now()
-			_ = os.Chtimes(target, now, now)
-			return target, nil
-		}
-		r.mu.Lock()
-		j := r.running[key]
-		if j == nil {
-			j = &job{done: make(chan struct{}), lane: laneNone}
-			r.running[key] = j
-			r.mu.Unlock()
-			j.err = r.produceFile(key, target, extension, produce)
-			r.mu.Lock()
-			delete(r.running, key)
-			r.mu.Unlock()
-			close(j.done)
-			return target, j.err
-		}
-		r.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-j.done:
-			if j.err != nil && !errors.Is(j.err, context.Canceled) {
-				return "", j.err
-			}
-		}
+// close stops every job and waits until their processes are gone.
+func (r *registry) close() {
+	r.mu.Lock()
+	for session := range r.leases {
+		r.endSessionLocked(session)
 	}
-}
-
-func (r *registry) produceFile(key, target, extension string, produce func(target string) error) error {
-	release := r.cache.Acquire(key)
-	defer release()
-	// Readers must never find a half-written result. The extension stays last
-	// because FFmpeg chooses the format from it.
-	temporary := filepath.Join(r.cache.Root, key+".partial"+extension)
-	defer os.Remove(temporary)
-	if err := produce(temporary); err != nil {
-		return err
+	running := slices.Collect(maps.Values(r.running))
+	for _, j := range running {
+		j.stopping = true
+		j.cancel()
 	}
-	if err := os.Rename(temporary, target); err != nil {
-		return err
+	r.mu.Unlock()
+	for _, j := range running {
+		<-j.done
 	}
-	r.evict()
-	return nil
 }
 
 func (r *registry) evict() {
 	if err := r.cache.Evict(); err != nil {
 		r.log.Warn("cache eviction deferred", "operation", "cache.evict", "error", err)
 	}
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }

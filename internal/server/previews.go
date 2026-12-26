@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -32,7 +31,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := s.Transcode.PreviewFrame(r.Context(), file.path, second)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if r.Context().Err() != nil {
 			return
 		}
 		s.Log.Warn("timeline preview failed", "operation", "preview.frame", "mediaPath", file.rel, "second", second, "error", err)

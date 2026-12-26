@@ -94,7 +94,7 @@ export function openHlsEngine(
   });
   const syncGuard = new AVSyncGuard();
   let destroyed = false;
-  let requestedLevel = -1;
+  let requestedLevel = -1; // only avoids asking hls.js twice for one level
   let networkRetries = 0;
   let mediaRecoveries = 0;
   let retryTimer: number | undefined;

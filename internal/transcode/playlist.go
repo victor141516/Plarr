@@ -3,6 +3,7 @@ package transcode
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -58,8 +59,21 @@ func (f windowFiles) reset() error {
 	return os.MkdirAll(f.dir, 0o750)
 }
 
-// canContain rejects names that the writer of this window never produces, which
-// a request would otherwise wait for until the end of the media.
+const segmentPrefix = "segment-"
+
+var segmentNumber = regexp.MustCompile(`^\d{5,}$`)
+
+func (f windowFiles) segmentPattern() string {
+	return filepath.Join(f.dir, segmentPrefix+"%05d"+f.suffix)
+}
+
+// canContain rejects names that the writer of this window never produces. They
+// could point outside of the window, or be waited for until the media ends.
 func (f windowFiles) canContain(name string) bool {
-	return strings.HasSuffix(name, f.suffix) || (f.suffix == fragmentSuffix && name == initSegmentName)
+	if f.suffix == fragmentSuffix && name == initSegmentName {
+		return true
+	}
+	number, named := strings.CutPrefix(name, segmentPrefix)
+	number, typed := strings.CutSuffix(number, f.suffix)
+	return named && typed && segmentNumber.MatchString(number)
 }

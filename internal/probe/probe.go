@@ -132,7 +132,8 @@ func (c *Client) inspect(ctx context.Context, path string) (Result, error) {
 		s := r.Streams[i]
 		switch s.CodecType {
 		case "video":
-			if r.Video == nil {
+			// Cover art is stored as a video stream with one frame.
+			if r.Video == nil && s.Disposition["attached_pic"] == 0 {
 				r.Video = &r.Streams[i]
 			}
 		case "audio":

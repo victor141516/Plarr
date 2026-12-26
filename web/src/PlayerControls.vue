@@ -30,6 +30,7 @@ import {
   VolumeX,
 } from "@lucide/vue";
 import { formatMediaTime } from "./playerPresentation";
+import type { QualitySelection } from "./qualitySelection";
 import type { PlayerTrack, QualityLevel } from "./playerTypes";
 import type { ColorPreference } from "./mediaCapabilities";
 import PlaybackSpeedControl from "./PlaybackSpeedControl.vue";
@@ -67,7 +68,7 @@ const props = defineProps<{
   subtitleTracks: PlayerTrack[];
   subtitle?: number;
   quality: string;
-  manualLevel: number;
+  qualitySelection: QualitySelection;
   originalDescription: string;
   originalAvailable: boolean;
   originalUnavailableReason: string;
@@ -100,7 +101,7 @@ const emit = defineEmits<{
   volumeInput: [event: Event];
   selectAudio: [index: number];
   selectSubtitle: [index: number | undefined];
-  selectQuality: [quality: string];
+  selectQuality: [selection: QualitySelection];
   selectColorMode: [mode: ColorPreference];
   toggleDiagnostics: [];
   pictureInPicture: [];
@@ -439,7 +440,7 @@ useEventListener<PointerEvent>(document, "pointerdown", (event) => {
           </button>
           <div v-if="menu === 'quality'" :class="['popover', 'quality-popover', { 'has-hdr': sourceHDR }]">
             <QualityMenuContent
-              :manual-level="manualLevel"
+              :quality-selection="qualitySelection"
               :original-description="originalDescription"
               :original-available="originalAvailable"
               :original-unavailable-reason="originalUnavailableReason"
@@ -532,7 +533,7 @@ useEventListener<PointerEvent>(document, "pointerdown", (event) => {
             <template #subtitles><PlayerTrackOptions kind="subtitles" :tracks="subtitleTracks" :selected="subtitle" @select="emit('selectSubtitle', $event)" /></template>
             <template #quality>
               <QualityMenuContent
-                :manual-level="manualLevel"
+                :quality-selection="qualitySelection"
                 :original-description="originalDescription"
                 :original-available="originalAvailable"
                 :original-unavailable-reason="originalUnavailableReason"

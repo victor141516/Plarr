@@ -7,7 +7,7 @@ import (
 )
 
 func TestRemuxKeepsTheVideoAndMutesEncodedPreroll(t *testing.T) {
-	encoded := strings.Join(remuxArgs(Original{Position: at(4534.228), VideoCodec: "h264", Audio: audioOf("ac3", 6, false)}), " ")
+	encoded := strings.Join(remuxArgs(Original{Position: at(4534.228), Video: VideoSource{codec: "h264"}, Audio: audioOf("ac3", 6, false)}), " ")
 	for _, required := range []string{"-ss 4534.228 -noaccurate_seek -i movie.mkv", "-c:v copy", "-c:a aac", ",volume=enable='lt(t,4534.228)':volume=0", "pipe:1"} {
 		if !strings.Contains(encoded, required) {
 			t.Fatalf("remux lacks %q: %s", required, encoded)

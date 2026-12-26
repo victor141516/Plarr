@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -25,13 +23,9 @@ func (s *Server) createWatchParty(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_watch_party_request", "A media ID is required.")
 		return
 	}
-	if s.Config.APIKey != "" {
-		expected := sha256.Sum256([]byte(s.Config.APIKey))
-		provided := sha256.Sum256([]byte(in.APIKey))
-		if subtle.ConstantTimeCompare(expected[:], provided[:]) != 1 {
-			problem(w, 401, "invalid_api_key", "The API key is invalid.")
-			return
-		}
+	if s.Config.APIKey != "" && !s.validAPIKey(in.APIKey) {
+		problem(w, 401, "invalid_api_key", "The API key is invalid.")
+		return
 	}
 	_, rel, err := s.Media.ResolveID(in.MediaID)
 	if err != nil {

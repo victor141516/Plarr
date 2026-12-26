@@ -23,7 +23,7 @@ describe("initial playback selection", () => {
         hlsJsSupported: true,
         nativeHlsSupported: false,
       }),
-    ).toBe("hls-js");
+    ).toBe("adaptive");
   });
 
   it("honors an explicit Original selection", () => {

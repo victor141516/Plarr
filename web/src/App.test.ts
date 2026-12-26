@@ -30,7 +30,7 @@ const player = vi.hoisted(() => ({
   subtitleTracks: [],
   subtitle: undefined,
   quality: "Auto",
-  manualLevel: -1,
+  qualitySelection: { kind: "auto" },
   originalDescription: "Original",
   originalAvailable: true,
   originalUnavailableReason: "",

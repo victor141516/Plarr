@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -167,8 +165,6 @@ func (s *Server) servePlaylist(w http.ResponseWriter, r *http.Request, p playbac
 	_, _ = w.Write([]byte(withQuery(string(contents), p.query())))
 }
 
-var segmentName = regexp.MustCompile(`^(?:segment-\d{5}\.(?:ts|m4s|aac)|init\.mp4)$`)
-
 var segmentTypes = map[string]string{
 	".ts":  "video/mp2t",
 	".m4s": "video/iso.segment",
@@ -178,10 +174,6 @@ var segmentTypes = map[string]string{
 
 func (s *Server) serveSegment(w http.ResponseWriter, r *http.Request, p playback, window transcode.Window, otherwise failure) {
 	name := chi.URLParam(r, "segment")
-	if !segmentName.MatchString(name) {
-		problem(w, http.StatusBadRequest, "invalid_segment", "Invalid segment name.")
-		return
-	}
 	target, release, err := s.Transcode.Segment(r.Context(), p.session, window, name)
 	if err != nil {
 		s.windowProblem(w, r, p, err, otherwise)
@@ -196,7 +188,7 @@ func (s *Server) windowProblem(w http.ResponseWriter, r *http.Request, p playbac
 	switch {
 	case r.Context().Err() != nil:
 		return // nobody is waiting for the answer
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, transcode.ErrInterrupted):
 		interrupted.write(w)
 	case errors.Is(err, transcode.ErrWindowExpired):
 		expiredWindow.write(w)

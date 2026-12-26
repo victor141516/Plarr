@@ -172,6 +172,7 @@ func (m *Manager) Evict() error {
 			}
 			total -= e.size
 		}
+		_ = os.Remove(filepath.Join(m.Root, g.key)) // the directory of a window
 		m.mu.Lock()
 		delete(m.removing, g.key)
 		close(done)

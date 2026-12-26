@@ -149,12 +149,6 @@ export class BrowserCastAdapter implements CastAdapter {
     this.controller?.playOrPause();
   }
 
-  seek(positionSeconds: number): void {
-    if (!this.player || !this.controller) return;
-    this.player.currentTime = positionSeconds;
-    this.controller.seek();
-  }
-
   setVolume(volume: number): void {
     if (!this.player || !this.controller) return;
     this.player.volumeLevel = volume;
@@ -177,10 +171,6 @@ export class BrowserCastAdapter implements CastAdapter {
       () => this.publishRemote(),
       (error: unknown) => this.callbacks?.error(errorText(error)),
     );
-  }
-
-  stop(): void {
-    this.controller?.stop();
   }
 
   dispose(): void {

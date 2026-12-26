@@ -7,7 +7,11 @@ import {
   type ComputedRef,
   type Ref,
 } from "vue";
-import { buildCastMediaRequest, type CastQuality } from "./castMedia";
+import {
+  buildCastMediaRequest,
+  subtitleCastTrackId,
+  type CastQuality,
+} from "./castMedia";
 import { BrowserCastAdapter } from "./castSdk";
 import type {
   CastAdapter,
@@ -78,11 +82,8 @@ export function useCastPlayback(options: CastPlaybackOptions) {
   }
 
   function activeTrackIds(): number[] {
-    return [
-      ...(options.subtitle.value === undefined
-        ? []
-        : [100_000 + options.subtitle.value]),
-    ];
+    const index = options.subtitle.value;
+    return index === undefined ? [] : [subtitleCastTrackId(index)];
   }
 
   async function loadAt(position: number, autoplay: boolean): Promise<boolean> {

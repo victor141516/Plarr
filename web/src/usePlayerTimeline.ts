@@ -118,7 +118,12 @@ export function usePlayerTimeline(options: {
   /** Seeks inside the open source. Returns false when it has to be reopened. */
   function seekWithinSource(target: number): boolean {
     const element = options.video.value;
-    if (!element || pending.value !== undefined) return false;
+    if (!element) return false;
+    if (pending.value !== undefined) {
+      if (!seekable.value) return false;
+      pending.value = target;
+      return true;
+    }
     const local = mediaTimeForAbsolute(target, offset.value, mediaOrigin.value ?? 0);
     const reachable =
       seekable.value ||

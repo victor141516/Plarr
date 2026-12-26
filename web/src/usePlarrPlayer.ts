@@ -18,7 +18,7 @@ import {
 import { parsePlayerLocation } from "./playerLocation";
 import type { PlayerProbe, QualityLevel } from "./playerTypes";
 import { playbackNeedsPreviewPriority } from "./previewPlaybackPriority";
-import { menuLevel, selectionFromMenu } from "./qualitySelection";
+import type { QualitySelection } from "./qualitySelection";
 import { useCastPlayback } from "./useCastPlayback";
 import { useHostBridge } from "./useHostBridge";
 import { useMediaElementEvents } from "./useMediaElementEvents";
@@ -188,8 +188,10 @@ export function usePlarrPlayer() {
     restoreLocal: session.resumeAt,
     emit: host.send,
     error(message) {
-      session.issue.value = `Google Cast: ${message}`;
-      session.decision.value = `Google Cast could not continue: ${message}`;
+      session.report(
+        `Google Cast: ${message}`,
+        `Google Cast could not continue: ${message}`,
+      );
     },
   });
   const { attach: attachMediaEvents } = useMediaElementEvents({
@@ -198,7 +200,10 @@ export function usePlarrPlayer() {
     timeline,
     room,
     host,
-    onMetadata: tracks.applyNativeTracks,
+    onMetadata() {
+      // Any other source carries only the selected track.
+      if (session.mode.value === "original-direct") tracks.applyNativeTracks();
+    },
     onVolumeChange: interactions.syncVolumeFromElement,
   });
   const framing = useVideoFraming({
@@ -240,6 +245,7 @@ export function usePlarrPlayer() {
   function onAuthorizationExpired(): void {
     if (authorizationExpired) return;
     authorizationExpired = true;
+    network.stop();
     host.send("authorization-expired", {
       quality: session.quality.value,
       colorPreference: capabilities.colorPreference.value,
@@ -284,7 +290,7 @@ export function usePlarrPlayer() {
     else if (cast.connected.value) cast.toggle();
     else if (!element) return;
     else if (timeline.pending.value !== undefined)
-      timeline.resumeWhenReady.value = !timeline.resumeWhenReady.value;
+      timeline.resumeWhenReady.value = true; // the button offers to play
     else if (element.paused) element.play()?.catch(() => undefined);
     else element.pause();
   }
@@ -323,12 +329,13 @@ export function usePlarrPlayer() {
     menu.value = "";
   }
 
-  function selectQuality(value: string): void {
-    session.choose(selectionFromMenu(value));
-    session.decision.value =
-      session.selection.value.kind === "auto"
+  function selectQuality(selection: QualitySelection): void {
+    session.choose(
+      selection,
+      selection.kind === "auto"
         ? "Automatic playback restarted at the safest rendition while throughput is measured."
-        : `${session.quality.value} was selected manually; the bandwidth estimate is informational only.`;
+        : "This quality was selected manually; the bandwidth estimate is informational only.",
+    );
     if (applyChoices())
       host.send("manual-quality-changed", { quality: session.quality.value });
   }
@@ -338,11 +345,7 @@ export function usePlarrPlayer() {
     const previous = capabilities.deliveryColor.value;
     capabilities.colorPreference.value = value;
     if (capabilities.deliveryColor.value === previous) return;
-    if (session.selection.value.kind === "original" && !capabilities.originalAvailable.value) {
-      session.choose({ kind: "auto" });
-      session.decision.value =
-        "SDR selected; HDR is tone mapped by the adaptive rendition.";
-    }
+    session.reviseChoice();
     applyChoices();
   }
 
@@ -350,7 +353,9 @@ export function usePlarrPlayer() {
     if (!cast.connected.value) return session.applyChoices();
     const selection = session.selection.value;
     cast.selectQuality(
-      selection.kind === "level" ? session.quality.value : selection.kind,
+      selection.kind === "level"
+        ? `${session.availableLevels.value[selection.index]?.height}p`
+        : selection.kind,
     );
     return true;
   }
@@ -404,6 +409,7 @@ export function usePlarrPlayer() {
       host.send("opened");
     } catch (error: unknown) {
       if (setup.signal.aborted || isAbortError(error)) return;
+      network.stop();
       const message = errorMessage(error, "Unable to open media");
       session.fail(message, `Player initialization failed: ${message}`);
     }
@@ -446,7 +452,7 @@ export function usePlarrPlayer() {
     subtitleTracks: tracks.subtitleTracks,
     subtitle: tracks.subtitle,
     quality: session.quality,
-    manualLevel: computed(() => menuLevel(session.selection.value)),
+    qualitySelection: session.selection,
     originalDescription: view.originalDescription,
     originalAvailable: capabilities.originalAvailable,
     originalUnavailableReason: capabilities.originalUnavailableReason,

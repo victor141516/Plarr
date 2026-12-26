@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +96,7 @@ func TestAdaptiveVideoKeepsOneGridAndNoReorderingInEveryContainer(t *testing.T) 
 }
 
 func TestFragmentsCarryTheirSourceTimestamp(t *testing.T) {
-	for _, w := range []Window{AdaptiveVideo{Position: at(4800), Color: ColorHDR}, Original{Position: at(4800), VideoCodec: "hevc", Audio: noAudio}} {
+	for _, w := range []Window{AdaptiveVideo{Position: at(4800), Color: ColorHDR}, Original{Position: at(4800), Video: VideoSource{codec: "hevc"}, Audio: noAudio}} {
 		if args := argsOf(w, ""); !strings.Contains(args, "-hls_segment_type fmp4") || !strings.Contains(args, "movflags=+frag_discont") {
 			t.Fatalf("fragments hide the window start in an edit list: %s", args)
 		}
@@ -112,7 +113,7 @@ func TestHDRRenditionKeepsTheSourceTransferCurve(t *testing.T) {
 }
 
 func TestOriginalCopiesVideoFromThePrecedingKeyframe(t *testing.T) {
-	args := argsOf(Original{Position: at(192), VideoCodec: "hevc", Audio: audioOf("ac3", 6, false)}, "")
+	args := argsOf(Original{Position: at(192), Video: VideoSource{codec: "hevc"}, Audio: audioOf("ac3", 6, false)}, "")
 	for _, required := range []string{
 		"-ss 192.000 -noaccurate_seek -i movie.mkv -map 0:V:0 -map 0:1 -c:v copy -tag:v hvc1",
 		"-c:a aac -b:a 320000", ",volume=enable='lt(t,192.000)':volume=0",
@@ -121,7 +122,7 @@ func TestOriginalCopiesVideoFromThePrecedingKeyframe(t *testing.T) {
 			t.Fatalf("Original lacks %q: %s", required, args)
 		}
 	}
-	silent := argsOf(Original{Position: at(0), VideoCodec: "h264", Audio: noAudio}, "")
+	silent := argsOf(Original{Position: at(0), Video: VideoSource{codec: "h264"}, Audio: noAudio}, "")
 	if !strings.Contains(silent, "-map 0:V:0 -an -c:v copy") || strings.Contains(silent, "-ss") {
 		t.Fatalf("video-only original was not preserved: %s", silent)
 	}
@@ -181,12 +182,54 @@ func TestCompleteWindowIsReusedWithoutEncodingAgain(t *testing.T) {
 	}
 }
 
+func TestLateSegmentRequestDoesNotBringTheSessionBack(t *testing.T) {
+	write := writesWindow(t, "")
+	m := testManager(t, func(ctx context.Context, args []string, stdout io.Writer) error {
+		_ = write(ctx, args, stdout)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	t.Cleanup(m.Close)
+	rendition := func(height int) AdaptiveVideo {
+		return AdaptiveVideo{Position: at(0), Rendition: config.Rendition{Label: strconv.Itoa(height), Height: height}, Color: ColorSDR}
+	}
+	left, current := rendition(720), rendition(1080)
+	for _, step := range []struct {
+		session string
+		w       Window
+	}{{"viewer", left}, {"another", left}, {"viewer", current}} {
+		if _, err := m.Playlist(context.Background(), step.session, step.w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, _, err := m.Segment(ctx, "viewer", left, "segment-00007.ts"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unexpected result: %v", err)
+	}
+	if j := m.jobs.find(m.files(current).key); j == nil || j.stopping {
+		t.Fatal("a late request stopped the encoder of the current window")
+	}
+}
+
+func TestWindowOnlyServesTheFilesItWrites(t *testing.T) {
+	files := newWindowFiles("cache", "key", fragmentSuffix)
+	for name, want := range map[string]bool{
+		"segment-00012.m4s": true, "init.mp4": true,
+		"segment-00012.ts": false, "../key/segment-00012.m4s": false, "segment-..m4s": false, "index.m3u8": false,
+	} {
+		if files.canContain(name) != want {
+			t.Errorf("canContain(%q) = %v", name, !want)
+		}
+	}
+}
+
 func TestInterruptedWindowOfEveryKindAsksThePlayerToReopen(t *testing.T) {
 	m := testManager(t, writesWindow(t, "")) // ends without completing the window
 	for _, w := range []Window{
 		AdaptiveVideo{Position: at(120), Rendition: config.Rendition{Label: "720p", Height: 720}, Color: ColorHDR},
 		AdaptiveAudio{Position: at(120), Audio: audioOf("ac3", 6, false)},
-		Original{Position: at(120), VideoCodec: "h264", Audio: noAudio},
+		Original{Position: at(120), Video: VideoSource{codec: "h264"}, Audio: noAudio},
 	} {
 		if _, err := m.Playlist(context.Background(), "viewer", w); err != nil {
 			t.Fatal(err)

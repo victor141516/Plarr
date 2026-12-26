@@ -224,7 +224,7 @@ async function verifyPosition(page, target, fixture, hasSubtitles, tonePhase) {
     await page.waitForTimeout(100);
     const state = await page.evaluate(sample, rate);
     if (state.failure) return { error: state.failure };
-    if (state.content === undefined) continue;
+    if (state.content === undefined || state.paused) continue;
     skews.push(state.timeline - state.content);
     shift = state.content - state.media;
     const phase = state.content % 1;

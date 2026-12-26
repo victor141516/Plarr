@@ -17,7 +17,6 @@ func testHardware(vendor string) *hardware {
 		filters:    map[string]bool{"scale_cuda": true, "tonemap_cuda": true, "tonemap_opencl": true, "scale_vaapi": true},
 		renderNode: true,
 		log:        discardLog,
-		failed:     map[string]bool{},
 	}
 }
 
@@ -132,12 +131,15 @@ func TestEncodeDoesNotBlameHardwareForCancellationOrBrokenFiles(t *testing.T) {
 		cancel()
 		return false, ctx.Err()
 	})
-	if !errors.Is(err, context.Canceled) || calls != 1 || len(h.failed) != 0 {
-		t.Fatalf("cancellation: err=%v calls=%d remembered=%v", err, calls, h.failed)
+	if !errors.Is(err, context.Canceled) || calls != 1 || len(h.failed.known) != 0 {
+		t.Fatalf("cancellation: err=%v calls=%d remembered=%v", err, calls, h.failed.known)
 	}
 	broken := errors.New("broken file")
-	if err := testHardware("cpu").encode(context.Background(), "test", sdrJob, nil, func(videoStrategy) (bool, error) { return false, broken }); !errors.Is(err, broken) {
+	if err := h.encode(context.Background(), "test", sdrJob, nil, func(videoStrategy) (bool, error) { return false, broken }); !errors.Is(err, broken) {
 		t.Fatalf("the reason of the failure was lost: %v", err)
+	}
+	if len(h.failed.known) != 0 {
+		t.Fatalf("a file that nothing can encode disabled hardware for others like it: %v", h.failed.known)
 	}
 }
 

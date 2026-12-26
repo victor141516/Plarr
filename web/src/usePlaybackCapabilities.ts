@@ -11,7 +11,6 @@ import {
   type ColorPreference,
 } from "./mediaCapabilities";
 import type { PlaybackMode, PlayerProbe, PlayerTrack } from "./playerTypes";
-import type { SourceRequest } from "./sourcePlan";
 
 export type PlaybackCapabilities = ReturnType<typeof usePlaybackCapabilities>;
 
@@ -89,7 +88,7 @@ export function usePlaybackCapabilities(options: {
       ((codec === "vp9" || codec === "av1") && !canDirect.value);
     return hlsSupported() && packaged && browser.value.mse && canRemux.value;
   });
-  const originalMode = computed<SourceRequest["original"]>(() => {
+  const originalMode = computed<PlaybackMode>(() => {
     if (canOriginalHLS.value) return "original-hls";
     return canDirect.value ? "original-direct" : "original-remux";
   });
@@ -135,9 +134,7 @@ export function usePlaybackCapabilities(options: {
 
   return {
     canAdaptive,
-    canDirect,
     canOriginalHLS,
-    canRemux,
     colorPreference,
     copiesMP3,
     deliveryColor,

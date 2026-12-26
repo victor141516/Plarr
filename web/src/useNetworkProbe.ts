@@ -46,5 +46,6 @@ export function useNetworkProbe(url: string, onMeasured: () => void) {
     /** Latest measurement in bits per second, or 0 once it is out of date. */
     recent: () => (Date.now() < validUntil ? bandwidth : 0),
     start,
+    stop,
   };
 }

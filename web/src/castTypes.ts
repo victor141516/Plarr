@@ -51,10 +51,8 @@ export interface CastAdapter {
   requestSession(): Promise<void>;
   loadMedia(request: CastMediaRequest): Promise<void>;
   playOrPause(): void;
-  seek(positionSeconds: number): void;
   setVolume(volume: number): void;
   setMuted(muted: boolean): void;
   setActiveTracks(trackIds: number[]): void;
-  stop(): void;
   dispose(): void;
 }

@@ -29,9 +29,7 @@ func (s *Server) createPlaybackGrant(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "invalid_playback_grant_request", "The playback grant request is invalid.")
 		return
 	}
-	expected := sha256.Sum256([]byte(s.Config.APIKey))
-	provided := sha256.Sum256([]byte(request.APIKey))
-	if subtle.ConstantTimeCompare(expected[:], provided[:]) != 1 {
+	if !s.validAPIKey(request.APIKey) {
 		problem(w, http.StatusUnauthorized, "invalid_api_key", "The API key is invalid.")
 		return
 	}
@@ -42,9 +40,7 @@ func (s *Server) createPlaybackGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.Grants.Issue(rel)
 	if err != nil {
-		if s.Log != nil {
-			s.Log.Error("playback grant issuance failed", "operation", "playback_grant.issue", "error", err)
-		}
+		s.Log.Error("playback grant issuance failed", "operation", "playback_grant.issue", "error", err)
 		problem(w, http.StatusServiceUnavailable, "playback_grant_unavailable", "A playback grant could not be created.")
 		return
 	}
@@ -52,6 +48,13 @@ func (s *Server) createPlaybackGrant(w http.ResponseWriter, r *http.Request) {
 		"playbackToken":              token,
 		"activationExpiresInSeconds": 60,
 	})
+}
+
+// validAPIKey compares hashes so that the time it takes reveals neither the
+// content nor the length of the key.
+func (s *Server) validAPIKey(provided string) bool {
+	expected, received := sha256.Sum256([]byte(s.Config.APIKey)), sha256.Sum256([]byte(provided))
+	return subtle.ConstantTimeCompare(expected[:], received[:]) == 1
 }
 
 func (s *Server) requirePlaybackGrantForMedia(next http.Handler) http.Handler {

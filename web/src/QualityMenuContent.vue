@@ -2,9 +2,10 @@
 import ColorModeSelector from "./ColorModeSelector.vue";
 import type { ColorPreference } from "./mediaCapabilities";
 import type { QualityLevel } from "./playerTypes";
+import type { QualitySelection } from "./qualitySelection";
 
 defineProps<{
-  manualLevel: number;
+  qualitySelection: QualitySelection;
   originalDescription: string;
   originalAvailable: boolean;
   originalUnavailableReason: string;
@@ -15,7 +16,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  selectQuality: [quality: string];
+  selectQuality: [selection: QualitySelection];
   selectColorMode: [mode: ColorPreference];
 }>();
 </script>
@@ -31,27 +32,27 @@ const emit = defineEmits<{
     </div>
     <div class="quality-options">
       <button
-        :class="{ selected: manualLevel === -1 }"
+        :class="{ selected: qualitySelection.kind === 'auto' }"
         aria-label="Automatic quality"
-        @click="emit('selectQuality', 'Auto')"
+        @click="emit('selectQuality', { kind: 'auto' })"
       >
         Auto
       </button>
       <button
-        :class="{ selected: manualLevel === -2 }"
+        :class="{ selected: qualitySelection.kind === 'original' }"
         aria-label="Original quality"
         :disabled="!originalAvailable"
         :title="originalAvailable ? originalDescription : originalUnavailableReason"
-        @click="emit('selectQuality', 'Original')"
+        @click="emit('selectQuality', { kind: 'original' })"
       >
         Original
       </button>
       <button
         v-for="(level, index) in availableLevels"
         :key="index"
-        :class="{ selected: manualLevel === index }"
+        :class="{ selected: qualitySelection.kind === 'level' && qualitySelection.index === index }"
         :aria-label="`${level.height}p quality`"
-        @click="emit('selectQuality', String(index))"
+        @click="emit('selectQuality', { kind: 'level', index })"
       >
         {{ level.height }}p
       </button>

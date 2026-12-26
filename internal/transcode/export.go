@@ -3,12 +3,10 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"strconv"
 
 	"github.com/victor141516/Plarr/internal/config"
-	"github.com/victor141516/Plarr/internal/probe"
 )
 
 // fragmentedMP4 can be written to a pipe while it is produced.
@@ -28,18 +26,18 @@ func remuxArgs(source Original) []string {
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	args = append(args, keyframeSeekArgs(source.Path, source.Start)...)
 	args = append(args, "-i", source.Path)
-	args = append(args, copiedVideoArgs(source.VideoCodec, source.Audio, source.Start)...)
+	args = append(args, copiedVideoArgs(source.Video, source.Audio, source.Start)...)
 	return append(args, fragmentedMP4...)
 }
 
 // StreamDownload encodes a whole file as fragmented MP4 while it is downloaded.
-func (m *Manager) StreamDownload(ctx context.Context, path string, video *probe.Stream, r config.Rendition, dst io.Writer) (committed bool, err error) {
-	job := videoJob{source: DescribeVideo(video), height: r.Height, color: ColorSDR}
-	if video != nil {
-		job.height = min(job.height, video.Height)
+func (m *Manager) StreamDownload(ctx context.Context, path string, video VideoSource, r config.Rendition, dst io.Writer) (committed bool, err error) {
+	job := videoJob{source: video, height: r.Height, color: ColorSDR}
+	if video.height > 0 {
+		job.height = min(job.height, video.height)
 	}
 	if job.height <= 0 {
-		return false, errors.New("invalid source resolution")
+		return false, errInvalidHeight
 	}
 	err = m.hardware.encode(ctx, "download.stream", job, nil, func(s videoStrategy) (bool, error) {
 		var attemptErr error
@@ -55,7 +53,7 @@ func downloadArgs(path string, s videoStrategy, r config.Rendition) []string {
 	args = append(args, "-i", path, "-map", "0:V:0", "-map", "0:a:0?")
 	args = append(args, s.args...)
 	args = append(args, "-fps_mode", "passthrough")
-	args = append(args, bitrateArgs(r.VideoBitrate)...)
+	args = append(args, bitrateArgs(r)...)
 	args = append(args, "-g", "48", "-c:a", "aac", "-b:a", strconv.Itoa(downloadAudioBitrate), "-ac", "2")
 	return append(args, fragmentedMP4...)
 }

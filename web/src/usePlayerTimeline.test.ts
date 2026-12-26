@@ -97,8 +97,10 @@ describe("seeking inside the source", () => {
   it("reaches everything in a seekable file", () => {
     const { element, media, timeline } = player();
     timeline.open({ offset: 0, target: 0, resume: false, seekable: true });
+    expect(timeline.seekWithinSource(1_800)).toBe(true); // before metadata
     media.readyState = 1;
     timeline.completePendingPosition();
+    expect(element.currentTime).toBe(1_800);
     expect(timeline.seekWithinSource(3_600)).toBe(true);
     expect(element.currentTime).toBe(3_600);
   });

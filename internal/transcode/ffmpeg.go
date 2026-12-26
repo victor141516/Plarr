@@ -19,18 +19,31 @@ type ffmpegRunner func(ctx context.Context, args []string, stdout io.Writer) err
 
 func newFFmpeg(binary string) ffmpegRunner {
 	return func(ctx context.Context, args []string, stdout io.Writer) error {
-		cmd := exec.CommandContext(ctx, binary, args...)
-		var stderr bytes.Buffer
-		cmd.Stdout = stdout
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("FFmpeg failed: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return nil
+		return runFFmpeg(ctx, exec.CommandContext(ctx, binary, args...), stdout, nil)
 	}
+}
+
+const ffmpegFailure = "FFmpeg failed: "
+
+// runFFmpeg runs a prepared process, calling started once it exists.
+func runFFmpeg(ctx context.Context, cmd *exec.Cmd, stdout io.Writer, started func(pid int)) error {
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
+	cmd.Stderr = &stderr
+	err := cmd.Start()
+	if err == nil {
+		if started != nil {
+			started(cmd.Process.Pid)
+		}
+		err = cmd.Wait()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf(ffmpegFailure+"%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 
 const hlsSegmentSeconds = 2
@@ -98,7 +111,7 @@ func hlsOutputArgs(out windowFiles, start float64) []string {
 		)
 	}
 	return append(args,
-		"-hls_segment_filename", filepath.Join(out.dir, "segment-%05d"+out.suffix),
+		"-hls_segment_filename", out.segmentPattern(),
 		out.playlist,
 	)
 }

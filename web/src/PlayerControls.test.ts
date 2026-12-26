@@ -20,7 +20,7 @@ const defaultProps = {
   ],
   subtitleTracks: [],
   quality: "Auto",
-  manualLevel: -1,
+  qualitySelection: { kind: "auto" } as const,
   originalDescription: "1080p",
   originalAvailable: true,
   originalUnavailableReason: "",
@@ -205,7 +205,7 @@ describe("PlayerControls", () => {
     });
 
     await fireEvent.click(view.getByRole("button", { name: /Original/ }));
-    expect(view.emitted().selectQuality).toEqual([["Original"]]);
+    expect(view.emitted().selectQuality).toEqual([[{ kind: "original" }]]);
     expect(view.emitted()["update:menu"]).toBeUndefined();
 
     await fireEvent.pointerDown(document.body);

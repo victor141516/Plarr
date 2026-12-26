@@ -53,7 +53,7 @@ const {
   subtitleTracks,
   subtitle,
   quality,
-  manualLevel,
+  qualitySelection,
   originalDescription,
   originalAvailable,
   originalUnavailableReason,
@@ -202,7 +202,7 @@ const {
       :subtitle-tracks="subtitleTracks"
       :subtitle="subtitle"
       :quality="quality"
-      :manual-level="manualLevel"
+      :quality-selection="qualitySelection"
       :original-description="originalDescription"
       :original-available="originalAvailable"
       :original-unavailable-reason="originalUnavailableReason"

@@ -1,4 +1,5 @@
 import type {
+  PlaybackMode,
   PlaybackTranscodeAttempt,
   PlaybackTranscodeDiagnostics,
   PlayerProbe,
@@ -16,12 +17,7 @@ type DiagnosticProbe = Omit<Partial<PlayerProbe>, "audio"> & {
 export type PlaybackDiagnosticInput = {
   probe: DiagnosticProbe | null;
   selectedAudio?: Partial<PlayerTrack>;
-  mode:
-    | "adaptive"
-    | "native-hls"
-    | "original-direct"
-    | "original-hls"
-    | "original-remux";
+  mode: PlaybackMode;
   automatic: boolean;
   quality: string;
   activeLevel?: { height: number; bitrate: number };

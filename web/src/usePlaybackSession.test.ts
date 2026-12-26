@@ -9,6 +9,7 @@ import { usePlayerTimeline } from "./usePlayerTimeline";
 interface FakeHls {
   url: string;
   audioTrack: number;
+  loadLevel: number;
   destroyed: boolean;
   stopLoad: ReturnType<typeof vi.fn>;
   recoverMediaError: ReturnType<typeof vi.fn>;
@@ -32,12 +33,13 @@ vi.mock("hls.js", () => ({
     url = "";
     config = {};
     levels = [
-      { height: 360, bitrate: 900_000 },
-      { height: 720, bitrate: 2_700_000 },
+      { height: 360, bitrate: 1_200_000 },
+      { height: 720, bitrate: 3_300_000 },
     ];
     audioTrack = -1;
     destroyed = false;
-    bandwidthEstimate = 0;
+    bandwidthEstimate = 3_800_000;
+    loadLevel = 0;
     listeners = new Map<string, (event: string, data: unknown) => void>();
     stopLoad = vi.fn();
     recoverMediaError = vi.fn();
@@ -109,7 +111,7 @@ function player({ codec = "aac", originalRequested = false } = {}) {
       loading,
       timeline,
       capabilities,
-      independentBandwidth: () => 0,
+      independentBandwidth: () => 3_800_000,
       lease,
       emit,
       onAuthorizationExpired: vi.fn(),
@@ -203,7 +205,7 @@ describe("opening another source", () => {
     const { audio, session, timeline } = player();
     session.start(0, true);
     latest().trigger("manifest", { audioTracks: [{}, {}] });
-    session.choose({ kind: "level", index: 1 });
+    session.choose({ kind: "level", index: 1 }, "");
     session.applyChoices();
     audio.value = 4;
     expect(session.switchAudio(1)).toBe(true); // nothing to switch yet
@@ -280,6 +282,33 @@ describe("sources that do not play", () => {
     expect(loading.value).toBe(false);
     expect(lease.cancelActiveJobs).toHaveBeenCalledOnce();
     expect(emit).toHaveBeenCalledWith("playback-error", expect.anything());
+  });
+
+  it("still times out when media trickles in without becoming playable", async () => {
+    const { element, session, timeline } = player();
+    session.start(0, true);
+    timeline.pending.value = undefined;
+    Object.defineProperty(element, "readyState", { value: 2 });
+    session.mediaWaiting();
+    for (let second = 0; second < 15; second++) {
+      session.mediaReady();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(instances).toHaveLength(2);
+  });
+
+  it("upgrades only when the connection carries the peaks of a level", () => {
+    const { element, session, timeline } = player();
+    session.start(0, true);
+    latest().trigger("manifest", { audioTracks: [{}] });
+    latest().trigger("switched", { level: 0 });
+    timeline.pending.value = undefined;
+    Object.defineProperty(element, "buffered", {
+      value: { length: 1, start: () => 0, end: () => 8 },
+    });
+    session.tick(true); // 82% of 3.8 Mbps is below the 3.3 Mbps peak
+    expect(latest().loadLevel).toBe(0);
+    expect(session.availableLevels.value[1]!.bitrate).toBe(2_700_000);
   });
 
   it("closes the source with its component", () => {

@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"mime"
@@ -13,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/victor141516/Plarr/internal/transcode"
 )
 
 // original serves the untouched file. Playing it needs no encoder, so any that
@@ -69,7 +68,7 @@ func (s *Server) remux(w http.ResponseWriter, r *http.Request) {
 	s.Transcode.CancelSession(p.session)
 	streamHeaders(w)
 	committed, err := s.Transcode.StreamRemux(r.Context(), p.original(), w)
-	s.streamProblem(w, file, "remux.stream", committed, err,
+	s.streamProblem(w, r, file, "remux.stream", committed, err,
 		failure{http.StatusInternalServerError, "remux_failed", "The original video could not be repackaged for this browser."})
 }
 
@@ -85,8 +84,8 @@ func (s *Server) transcodedDownload(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(filepath.Base(file.path), filepath.Ext(file.path))
 	w.Header().Set("Content-Disposition", attachment(name+"-"+rendition.Label+".mp4"))
 	streamHeaders(w)
-	committed, err := s.Transcode.StreamDownload(r.Context(), file.path, source.Video, rendition, w)
-	s.streamProblem(w, file, "download.stream", committed, err,
+	committed, err := s.Transcode.StreamDownload(r.Context(), file.path, transcode.DescribeVideo(source.Video), rendition, w)
+	s.streamProblem(w, r, file, "download.stream", committed, err,
 		failure{http.StatusInternalServerError, "transcode_failed", "The download could not be generated."})
 }
 
@@ -96,8 +95,8 @@ func streamHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Accel-Buffering", "no")
 }
 
-func (s *Server) streamProblem(w http.ResponseWriter, file mediaFile, operation string, committed bool, err error, shown failure) {
-	if err == nil || errors.Is(err, context.Canceled) {
+func (s *Server) streamProblem(w http.ResponseWriter, r *http.Request, file mediaFile, operation string, committed bool, err error, shown failure) {
+	if err == nil || r.Context().Err() != nil {
 		return
 	}
 	s.Log.Error("media stream failed", "operation", operation, "mediaPath", file.rel, "committed", committed, "error", err)
@@ -153,6 +152,7 @@ func (s *Server) bandwidthProbe(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(bandwidthProbePayload)))
 	_, _ = w.Write(bandwidthProbePayload)
 }
+
 func (s *Server) frontend() http.Handler {
 	root := os.DirFS(s.Config.FrontendDir)
 	files := http.FileServer(http.FS(root))

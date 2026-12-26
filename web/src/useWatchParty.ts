@@ -19,7 +19,7 @@ type PartyEvent = { type: string; position?: number; rate?: number; clientTime?:
 export function useWatchParty(
   roomId: string,
   playbackToken: string,
-  onState: (state: PartyState, first: boolean) => void,
+  onState: (state: PartyState) => void,
 ) {
   const connected = shallowRef(false);
   const participants = shallowRef(0);
@@ -28,7 +28,6 @@ export function useWatchParty(
   let socket: WebSocket | undefined;
   let closed = false;
   let reconnectTimer: number | undefined;
-  let firstState = true;
   let everConnected = false;
   let clockOffset: number | undefined;
   let bestRoundTrip = Infinity;
@@ -78,9 +77,7 @@ export function useWatchParty(
         participants.value = state.participants;
         buffering.value = state.buffering;
         error.value = "";
-        const first = firstState;
-        firstState = false;
-        onState({ ...state, position: roomPositionAt(state, performance.now(), clockOffset) }, first);
+        onState({ ...state, position: roomPositionAt(state, performance.now(), clockOffset) });
         if (!received) {
           received = true;
           window.clearTimeout(timeout);

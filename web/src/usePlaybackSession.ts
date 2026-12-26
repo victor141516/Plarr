@@ -55,7 +55,10 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
   const selection = shallowRef<QualitySelection>({ kind: "auto" });
   /** Quality shown to the viewer and reported to the host. */
   const quality = ref("Auto");
+  /** Renditions with the bitrates they are configured with, for people. */
   const availableLevels = ref<QualityLevel[]>([]);
+  /** The same renditions with their peaks, which the connection has to carry. */
+  let manifestLevels: QualityLevel[] = [];
   const activeLevelIndex = ref(-1);
   const bandwidthEstimate = ref(0);
   const fatal = ref("");
@@ -115,20 +118,17 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     options.lease.resumeActiveJobs();
     closeSource();
     resetElement(element);
-    const original = capabilities.originalMode.value;
+    mode.value =
+      delivery === "original" ? capabilities.originalMode.value : delivery;
     const plan = planSource({
       ...options.source,
-      delivery,
+      mode: mode.value,
       target,
       generation: ++generation,
       color: capabilities.deliveryColor.value,
       audio: options.audio.value,
-      copyMP3: capabilities.copiesMP3(
-        delivery === "original" ? original : delivery,
-      ),
-      original,
+      copyMP3: capabilities.copiesMP3(mode.value),
     });
-    mode.value = plan.mode;
     activeLevelIndex.value = -1;
     fatal.value = "";
     loading.value = true;
@@ -144,7 +144,12 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     return true;
   }
 
-  function openAdaptive(target: number, resume: boolean, startLevel = 0): void {
+  /** Opens what the server encodes, with whatever player the browser has. */
+  function openEncoded(target: number, resume: boolean, startLevel = 0): void {
+    if (!capabilities.hlsJs) {
+      open("native-hls", target, resume);
+      return;
+    }
     if (selection.value.kind === "level") {
       open("adaptive", target, resume, selection.value.index);
       return;
@@ -167,10 +172,8 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     target = timeline.pending.value ?? timeline.current.value,
     resume = wantsPlayback(),
   ): void {
-    const delivery = deliveryOf(mode.value);
-    if (delivery === "original") openOriginal(target, resume);
-    else if (delivery === "adaptive") openAdaptive(target, resume);
-    else open(delivery, target, resume);
+    if (deliveryOf(mode.value) === "original") openOriginal(target, resume);
+    else openEncoded(target, resume);
   }
 
   function openEngine(
@@ -178,7 +181,7 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     plan: SourcePlan,
     startLevel: number,
   ): HlsEngine {
-    const muxedAudio = plan.mode === "original-hls";
+    const muxedAudio = mode.value === "original-hls";
     return openHlsEngine(
       {
         element,
@@ -217,6 +220,7 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
   }
 
   function listLevels(levels: QualityLevel[]): void {
+    manifestLevels = levels;
     availableLevels.value = levels.map((level) => ({
       height: level.height,
       bitrate:
@@ -260,12 +264,16 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
       return;
     }
     decision.value = `This browser could not decode the stream (${details}); continuing with ${alternative}.`;
+    reviseChoice();
     if (
       deliveryOf(mode.value) === "original" &&
       !capabilities.originalAvailable.value
     ) {
-      choose({ kind: "auto" });
-      openAdaptive(timeline.pending.value ?? timeline.current.value, wantsPlayback());
+      quality.value = "Auto";
+      openEncoded(
+        timeline.pending.value ?? timeline.current.value,
+        wantsPlayback(),
+      );
     } else {
       reopen();
     }
@@ -289,6 +297,7 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
 
   function fail(message: string, details: string): void {
     closeSource();
+    video.value?.pause();
     loading.value = false;
     fatal.value = message;
     issue.value = details;
@@ -308,14 +317,13 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     if (initial === "original") {
       selection.value = { kind: "original" };
       openOriginal(position, resume);
-    } else if (initial === "hls-js") {
-      openAdaptive(position, resume);
     } else {
-      open("native-hls", position, resume);
+      openEncoded(position, resume);
     }
   }
 
   function seek(position: number): void {
+    retriedStartup = false;
     const target = timeline.clamp(position);
     if (timeline.seekWithinSource(target)) {
       timeline.current.value = target;
@@ -326,9 +334,10 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     reopen(target, resume);
   }
 
-  /** Records a choice without loading anything. */
-  function choose(chosen: QualitySelection): void {
+  /** Records a choice and why it was made, without loading anything. */
+  function choose(chosen: QualitySelection, reason: string): void {
     selection.value = chosen;
+    decision.value = reason;
     switch (chosen.kind) {
       case "auto":
         automaticQuality.forgetFailures();
@@ -342,25 +351,33 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     }
   }
 
-  /** Applies the choice made in the menus, wherever it changes the source. */
+  /** Gives up an Original that is no longer available. */
+  function reviseChoice(): void {
+    if (selection.value.kind !== "original") return;
+    const reason = capabilities.originalUnavailableReason.value;
+    if (reason)
+      choose(
+        { kind: "auto" },
+        `Original quality is unavailable (${reason}); quality is automatic.`,
+      );
+  }
+
+  /** Opens the source again with the choices made in the menus. */
   function applyChoices(): boolean {
+    retriedStartup = false;
     const position = timeline.pending.value ?? timeline.current.value;
     const resume = wantsPlayback();
-    if (selection.value.kind === "original") {
-      if (capabilities.originalAvailable.value)
-        return openOriginal(position, resume);
-      choose({ kind: "auto" }); // the source is HDR and the viewer wants SDR
-    }
-    if (capabilities.hlsJs) openAdaptive(position, resume);
-    else open("native-hls", position, resume);
+    if (selection.value.kind === "original")
+      return openOriginal(position, resume);
+    openEncoded(position, resume);
     return true;
   }
 
   /** Applies an audio change. Returns false when the element has to do it. */
-  function switchAudio(position: number): boolean {
+  function switchAudio(trackPosition: number): boolean {
     if (mode.value === "original-direct") return false;
     if (mode.value === "adaptive" && timeline.pending.value === undefined)
-      engine?.useAudio(position);
+      engine?.useAudio(trackPosition);
     else reopen();
     return true;
   }
@@ -368,7 +385,7 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
   function leaveOriginal(): void {
     automaticQuality.blockOriginal(Date.now() + ORIGINAL_BLOCK_MILLISECONDS);
     quality.value = "Auto";
-    openAdaptive(
+    openEncoded(
       timeline.pending.value ?? timeline.current.value,
       wantsPlayback(),
     );
@@ -408,8 +425,13 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
   function mediaReady(): void {
     reachPendingPosition();
     if (timeline.pending.value !== undefined) return;
+    if ((video.value?.readyState ?? 0) < 3) return;
     watchdog.clear();
-    if ((video.value?.readyState ?? 0) >= 3) loading.value = false;
+    loading.value = false;
+  }
+
+  function mediaPaused(): void {
+    watchdog.clear();
   }
 
   function mediaPlaying(): void {
@@ -441,10 +463,10 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
       bandwidth: bandwidthEstimate.value,
       independentBandwidth,
       sourceBitrate: Number(options.probe.value?.format?.bit_rate) || 0,
-      levels: availableLevels.value,
+      levels: manifestLevels,
       level: activeLevelIndex.value,
       minimumLevel: minimumAutoLevel(
-        availableLevels.value,
+        manifestLevels,
         capabilities.deliveryColor.value,
       ),
       originalAllowed:
@@ -456,7 +478,7 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
         engine.useLevel(next.level);
         break;
       case "reopen":
-        openAdaptive(timeline.current.value, wantsPlayback(), next.level);
+        openEncoded(timeline.current.value, wantsPlayback(), next.level);
         break;
       case "original":
         if (openOriginal(timeline.current.value, wantsPlayback()))
@@ -472,8 +494,15 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
 
   /** Comes back from another device, paused where that one left off. */
   function resumeAt(position: number): void {
+    retriedStartup = false;
     if (selection.value.kind === "original") openOriginal(position, false);
-    else openAdaptive(position, false);
+    else openEncoded(position, false);
+  }
+
+  /** Shows a problem that does not stop playback. */
+  function report(problem: string, consequence: string): void {
+    issue.value = problem;
+    decision.value = consequence;
   }
 
   onScopeDispose(closeSource);
@@ -489,13 +518,15 @@ export function usePlaybackSession(options: PlaybackSessionOptions) {
     fail,
     fatal,
     issue,
-    mediaPaused: watchdog.clear,
+    mediaPaused,
     mediaPlaying,
     mediaReady,
     mediaWaiting,
     mode,
     quality,
+    report,
     resumeAt,
+    reviseChoice,
     seek,
     selection,
     start,

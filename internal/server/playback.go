@@ -83,11 +83,11 @@ func (p playback) audioPlan() transcode.AudioPlan {
 }
 
 func (p playback) original() transcode.Original {
-	window := transcode.Original{Position: p.position(), Audio: p.audioPlan()}
-	if p.source.Video != nil {
-		window.VideoCodec = p.source.Video.CodecName
+	return transcode.Original{
+		Position: p.position(),
+		Video:    transcode.DescribeVideo(p.source.Video),
+		Audio:    p.audioPlan(),
 	}
-	return window
 }
 
 func startPosition(raw string, duration float64) float64 {

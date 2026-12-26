@@ -44,7 +44,6 @@ class MockCastAdapter implements CastAdapter {
   playOrPause(): void {
     this.toggled++;
   }
-  seek(): void {}
   setVolume(volume: number): void {
     this.volume = volume;
   }
@@ -54,7 +53,6 @@ class MockCastAdapter implements CastAdapter {
   setActiveTracks(ids: number[]): void {
     this.activeTracks.push(ids);
   }
-  stop(): void {}
   dispose(): void {}
 
   remote(overrides: Partial<CastRemoteSnapshot>): void {

@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,14 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/victor141516/Plarr/internal/cache"
 )
 
 const (
-	previewCacheVersion = "timeline-preview-v2"
-	previewBatchVersion = "timeline-preview-batch-v1"
-
 	cudaPreview      = "preview-nvidia-cuda"
 	cudaPreviewBatch = "preview-batch-nvidia-cuda"
 )
@@ -26,23 +20,23 @@ const (
 // previews draws the thumbnails of the timeline. They are a convenience, so
 // they run one at a time on a small share of the machine.
 type previews struct {
-	binary    string
-	resources previewResources
-	slot      chan struct{}
-	cache     *cache.Manager
-	hardware  *hardware
-	jobs      *registry
-	log       *slog.Logger
+	ffmpeg   ffmpegRunner
+	slot     chan struct{}
+	hardware *hardware
+	jobs     *registry
+	files    *fileCache
+	failed   failures // of CUDA, per file
+	log      *slog.Logger
 }
 
-func newPreviews(o Options, hw *hardware, jobs *registry) *previews {
+func newPreviews(o Options, hw *hardware, jobs *registry, files *fileCache) *previews {
 	resources := detectPreviewResources(o.PreviewCPUPercent)
 	if resources.limiterAvailable {
 		o.Log.Info("timeline preview resource budget configured", "operation", "preview.resources", "assignedCPUs", resources.assignedCPUs, "cpuPercent", o.PreviewCPUPercent, "limit", resources.limit)
 	} else {
 		o.Log.Warn("timeline preview CPU limiter unavailable; thread and priority safeguards remain active", "operation", "preview.resources", "assignedCPUs", resources.assignedCPUs, "cpuPercent", o.PreviewCPUPercent)
 	}
-	return &previews{binary: o.FFmpeg, resources: resources, slot: make(chan struct{}, 1), cache: o.Cache, hardware: hw, jobs: jobs, log: o.Log}
+	return &previews{ffmpeg: resources.limitedFFmpeg(o.FFmpeg), slot: make(chan struct{}, 1), hardware: hw, jobs: jobs, files: files, log: o.Log}
 }
 
 // StartTimelinePreviewBatch draws the thumbnails of a whole file in one FFmpeg
@@ -66,14 +60,14 @@ func (m *Manager) PreviewFrame(ctx context.Context, path string, second float64)
 	return m.previews.frame(ctx, path, second)
 }
 
-func previewBatchKey(path string) string { return cacheKey(path, previewBatchVersion) }
+func previewBatchKey(path string) string { return cacheKey(path, "timeline-preview-batch") }
 
 func previewKey(path string, second float64) string {
-	return cacheKey(path, previewCacheVersion, previewTimeKey(second))
+	return cacheKey(path, "timeline-preview", previewTimeKey(second))
 }
 
 func (p *previews) target(path string, second float64) string {
-	return filepath.Join(p.cache.Root, previewKey(path, second)+".jpg")
+	return p.files.path(previewKey(path, second), ".jpg")
 }
 
 func (p *previews) acquireSlot(ctx context.Context) (release func(), err error) {
@@ -86,13 +80,13 @@ func (p *previews) acquireSlot(ctx context.Context) (release func(), err error) 
 }
 
 func (p *previews) canUseCUDA(strategy, path string) bool {
-	return p.hardware.enabled("nvidia") && p.hardware.filters["scale_cuda"] && !p.hardware.hasFailed(strategy, path)
+	return p.hardware.scalesWithCUDA() && !p.failed.has(strategy, path)
 }
 
 func (p *previews) frame(ctx context.Context, path string, second float64) (string, error) {
 	target := p.target(path, second)
-	if batch := p.jobs.find(previewBatchKey(path)); batch != nil && !fileExists(target) {
-		err := p.jobs.waitUntil(ctx, batch, func() bool { return fileExists(target) })
+	if !fileExists(target) {
+		_, err := p.jobs.waitForFile(ctx, previewBatchKey(path), target)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -100,14 +94,14 @@ func (p *previews) frame(ctx context.Context, path string, second float64) (stri
 			p.log.Warn("timeline preview batch did not produce requested frame; using single-frame fallback", "operation", "preview.frame", "second", second, "error", err)
 		}
 	}
-	return p.jobs.file(ctx, previewKey(path, second), ".jpg", func(temporary string) error {
+	return p.files.get(ctx, previewKey(path, second), ".jpg", func(temporary string) error {
 		release, err := p.acquireSlot(ctx)
 		if err != nil {
 			return err
 		}
 		defer release()
 		if p.canUseCUDA(cudaPreview, path) {
-			err := p.run(ctx, previewFrameArgs(path, second, temporary, true))
+			err := p.ffmpeg(ctx, previewFrameArgs(path, second, temporary, true), nil)
 			if err == nil && fileExists(temporary) {
 				return nil
 			}
@@ -116,11 +110,11 @@ func (p *previews) frame(ctx context.Context, path string, second float64) (stri
 			}
 			// No frame near the end of the video says nothing about the GPU.
 			if err != nil {
-				p.hardware.rememberFailure(cudaPreview, path)
+				p.failed.remember(cudaPreview, path)
 			}
 			p.log.Warn("GPU timeline preview unavailable; using CPU", "operation", "preview.frame", "backend", cudaPreview, "error", err)
 		}
-		return p.run(ctx, previewFrameArgs(path, second, temporary, false))
+		return p.ffmpeg(ctx, previewFrameArgs(path, second, temporary, false), nil)
 	})
 }
 
@@ -162,7 +156,7 @@ func (p *previews) batch(ctx context.Context, path string, duration float64, dep
 			return ctx.Err()
 		}
 		if err != nil {
-			p.hardware.rememberFailure(cudaPreviewBatch, path)
+			p.failed.remember(cudaPreviewBatch, path)
 			p.log.Warn("GPU timeline preview batch unavailable; using CPU for remaining frames", "operation", "preview.batch", "backend", cudaPreviewBatch, "remaining", len(missing), "error", err)
 		} else {
 			p.log.Info("FFmpeg timeline preview path selected", "operation", "preview.batch", "backend", cudaPreviewBatch, "frames", requested-len(missing))
@@ -273,8 +267,9 @@ func previewBatchArgs(manifest, outputPattern string, frameCount int, cuda bool)
 }
 
 func (p *previews) runBatch(ctx context.Context, path string, duration float64, frames []previewFrame, cuda bool) ([]previewFrame, error) {
-	temporary, err := os.MkdirTemp(p.cache.Root, "timeline-preview-")
-	if err != nil {
+	// The running batch keeps this cache entry from being evicted.
+	temporary := p.files.path(previewBatchKey(path), "")
+	if err := os.Mkdir(temporary, 0o750); err != nil {
 		return frames, err
 	}
 	defer os.RemoveAll(temporary)
@@ -288,18 +283,9 @@ func (p *previews) runBatch(ctx context.Context, path string, duration float64, 
 		return frames, err
 	}
 	outputPattern := filepath.Join(temporary, "frame-%03d.jpg")
-	cmd := p.command(ctx, previewBatchArgs(manifestPath, outputPattern, len(frames), cuda))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stopThrottle, err := p.start(ctx, cmd)
-	if err != nil {
-		return frames, err
-	}
 	done := make(chan error, 1)
 	go func() {
-		err := cmd.Wait()
-		stopThrottle()
-		done <- err
+		done <- p.ffmpeg(ctx, previewBatchArgs(manifestPath, outputPattern, len(frames), cuda), nil)
 	}()
 
 	publish := func() {
@@ -321,17 +307,9 @@ func (p *previews) runBatch(ctx context.Context, path string, duration float64, 
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			<-done
-			publish()
-			return missingPreviewFrames(frames), ctx.Err()
 		case err := <-done:
 			publish()
-			remaining := missingPreviewFrames(frames)
-			if err != nil {
-				return remaining, fmt.Errorf("FFmpeg preview batch failed: %w: %s", err, strings.TrimSpace(stderr.String()))
-			}
-			return remaining, nil
+			return missingPreviewFrames(frames), err
 		case <-ticker.C:
 			publish()
 		}
