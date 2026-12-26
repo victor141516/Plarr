@@ -166,7 +166,8 @@ func (h *hardware) strategies(job videoJob) []videoStrategy {
 func softwareFilter(job videoJob) string {
 	switch {
 	case job.toneMapped():
-		return fmt.Sprintf("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,scale=-2:%d,format=yuv420p", job.height)
+		// Tone mapping is the slow part, so it only sees the pixels that remain.
+		return fmt.Sprintf("scale=-2:%d,format=yuv420p10le,zscale=t=linear:npl=100:p=bt709,format=gbrpf32le,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p", job.height)
 	case job.color == ColorHDR:
 		return fmt.Sprintf("scale=-2:%d,format=yuv420p10le", job.height)
 	default:

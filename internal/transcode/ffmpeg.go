@@ -18,7 +18,11 @@ import (
 type ffmpegRunner func(ctx context.Context, args []string, stdout io.Writer) error
 
 func newFFmpeg(binary string) ffmpegRunner {
+	// FFmpeg starts one filter thread for every CPU of the machine. In a
+	// container with fewer, they fight for its quota and halve the speed.
+	threads := strconv.Itoa(max(1, int(assignedCPUCapacity())))
 	return func(ctx context.Context, args []string, stdout io.Writer) error {
+		args = append([]string{"-filter_threads", threads}, args...)
 		return runFFmpeg(ctx, exec.CommandContext(ctx, binary, args...), stdout, nil)
 	}
 }
