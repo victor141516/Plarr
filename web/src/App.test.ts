@@ -9,7 +9,8 @@ const player = vi.hoisted(() => ({
   fatal: "",
   controls: true,
   close: vi.fn(),
-  displayTitle: "The Test Film",
+  displayTitle: "The Test Show",
+  episodeCode: "S01E03",
   playing: false,
   toggle: vi.fn(),
   diagnosticsOpen: false,
@@ -106,7 +107,8 @@ describe("App", () => {
       },
     });
 
-    expect(screen.getByText("The Test Film")).toBeTruthy();
+    expect(screen.getByText("The Test Show")).toBeTruthy();
+    expect(screen.getByText("S01E03")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Play" }));
     expect(player.toggle).toHaveBeenCalledOnce();
     await fireEvent.click(screen.getByRole("button", { name: "Back" }));

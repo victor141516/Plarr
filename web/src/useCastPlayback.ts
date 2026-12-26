@@ -27,6 +27,7 @@ interface CastPlaybackOptions {
   sessionId: string;
   playbackToken?: string;
   title: ComputedRef<string>;
+  episodeCode?: string;
   duration: Ref<number>;
   current: Ref<number>;
   playing: Ref<boolean>;
@@ -101,6 +102,7 @@ export function useCastPlayback(options: CastPlaybackOptions) {
           start,
           duration: options.duration.value,
           title: options.title.value,
+          episodeCode: options.episodeCode,
           quality: quality.value,
           color: options.deliveryColor.value,
           audio: options.audio.value,

@@ -16,6 +16,7 @@ export interface CastMediaRequest {
   contentId: string;
   contentType: "application/x-mpegURL";
   title: string;
+  episodeCode?: string;
   duration: number;
   autoplay: boolean;
   currentTime: number;

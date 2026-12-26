@@ -12,6 +12,7 @@ export interface CastMediaOptions {
   start: number;
   duration: number;
   title: string;
+  episodeCode?: string;
   quality: CastQuality;
   color: "hdr" | "sdr";
   audio?: number;
@@ -86,6 +87,7 @@ export function buildCastMediaRequest(
     ),
     contentType: "application/x-mpegURL",
     title: options.title,
+    episodeCode: options.episodeCode,
     duration: options.duration,
     autoplay: options.autoplay,
     currentTime: 0,

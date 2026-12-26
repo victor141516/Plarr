@@ -33,6 +33,7 @@ const {
   controls,
   close,
   displayTitle,
+  episodeCode,
   playing,
   toggle,
   diagnosticsOpen,
@@ -151,7 +152,10 @@ const {
       <button class="icon-button" aria-label="Back" title="Back" @click="close">
         <ArrowLeft />
       </button>
-      <b>{{ displayTitle }}</b>
+      <div class="playing-title">
+        <b>{{ displayTitle }}</b>
+        <small v-if="episodeCode">{{ episodeCode }}</small>
+      </div>
       <span v-if="watchPartyActive" class="watch-party-status" role="status">
         {{ watchParty.error.value || `Watch party · ${watchParty.participants.value}` }}
         <template v-if="watchParty.buffering.value"> · Buffering {{ watchParty.buffering.value }}</template>

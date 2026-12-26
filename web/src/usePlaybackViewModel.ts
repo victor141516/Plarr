@@ -1,7 +1,7 @@
 import { computed, type ComputedRef, type Ref } from "vue";
 import { originalQualityDescription } from "./originalQuality";
 import { buildPlaybackDiagnostics, diagnosticsText } from "./playbackDiagnostics";
-import { playerTitle } from "./playerPresentation";
+import { playerEpisodeCode, playerTitle } from "./playerPresentation";
 import type {
   PlaybackTranscodeDiagnostics,
   PlayerProbe,
@@ -39,6 +39,7 @@ export function usePlaybackViewModel(options: {
       options.mediaPath,
     ),
   );
+  const episodeCode = playerEpisodeCode(options.params);
   const diagnosticSections = computed(() =>
     buildPlaybackDiagnostics({
       probe: probe.value,
@@ -69,6 +70,7 @@ export function usePlaybackViewModel(options: {
     diagnosticCopyText,
     diagnosticSections,
     displayTitle,
+    episodeCode,
     originalDescription,
   };
 }

@@ -119,13 +119,23 @@ header {
   background: transparent;
   transition: opacity 0.25s;
 }
-header b {
+.playing-title {
   min-width: 0;
+}
+.playing-title > * {
+  display: block;
   overflow: hidden;
-  font-size: 1.05rem;
   text-overflow: ellipsis;
   text-shadow: 0 1px 3px #000, 0 0 14px #000;
   white-space: nowrap;
+}
+.playing-title b {
+  font-size: 1.05rem;
+}
+.playing-title small {
+  margin-top: 0.15rem;
+  color: #d5d9df;
+  font-size: 0.82rem;
 }
 .watch-party-status {
   margin-left: auto;

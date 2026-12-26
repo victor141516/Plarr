@@ -120,6 +120,7 @@ export class BrowserCastAdapter implements CastAdapter {
         : global.chrome.cast.media.HlsVideoSegmentFormat.MPEG2_TS;
     const metadata = new global.chrome.cast.media.GenericMediaMetadata();
     metadata.title = request.title;
+    if (request.episodeCode) metadata.subtitle = request.episodeCode;
     media.metadata = metadata;
     media.tracks = request.tracks.map((source) => {
       const track = new global.chrome.cast.media.Track(

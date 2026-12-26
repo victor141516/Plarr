@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   declaredLanguageLabel,
   formatMediaTime,
+  playerEpisodeCode,
   playerTitle,
 } from "./playerPresentation";
 
@@ -24,6 +25,16 @@ describe("player presentation metadata", () => {
     expect(
       playerTitle(new URLSearchParams(), undefined, "Movies/file.mkv"),
     ).toBe("file.mkv");
+  });
+
+  it("tells the episode only when both of its numbers were supplied", () => {
+    const code = (query: string) =>
+      playerEpisodeCode(new URLSearchParams(query));
+    expect(code("season=1&episode=3")).toBe("S01E03");
+    expect(code("season=0&episode=12")).toBe("S00E12");
+    expect(code("title=Film")).toBe("");
+    expect(code("season=1")).toBe("");
+    expect(code("season=x&episode=3")).toBe("");
   });
 
   it("shows the declared language code and makes missing declarations explicit", () => {

@@ -11,6 +11,15 @@ export function playerTitle(
   );
 }
 
+/** Such as S01E03, or nothing unless both numbers were supplied. */
+export function playerEpisodeCode(params: Pick<URLSearchParams, "get">) {
+  const [season, episode] = ["season", "episode"].map((name) =>
+    params.get(name)?.trim(),
+  );
+  if (!season || !episode || !/^\d+$/.test(season + episode)) return "";
+  return `S${season.padStart(2, "0")}E${episode.padStart(2, "0")}`;
+}
+
 export function declaredLanguageLabel(language?: string) {
   const declared = language?.trim();
   return !declared || declared.toLowerCase() === "und"
