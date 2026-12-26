@@ -10,6 +10,7 @@ import (
 // VideoSource holds the source properties that decide how its video is encoded.
 type VideoSource struct {
 	HDR      bool
+	width    int
 	height   int
 	codec    string
 	transfer string
@@ -22,6 +23,7 @@ func DescribeVideo(stream *probe.Stream) VideoSource {
 	}
 	return VideoSource{
 		HDR:      probe.IsHDR(stream),
+		width:    stream.Width,
 		height:   stream.Height,
 		codec:    strings.ToLower(stream.CodecName),
 		transfer: strings.ToLower(stream.ColorTransfer),
@@ -43,6 +45,23 @@ type videoJob struct {
 	source VideoSource
 	height int
 	color  ColorMode
+}
+
+// Hardware H.264 encoders accept no wider pictures.
+const maxH264Width = 4096
+
+// newVideoJob plans one rendition of a source. The picture is never enlarged:
+// the browser does that better than a larger encode, which on wide films can
+// even exceed what the encoders support.
+func newVideoJob(source VideoSource, renditionHeight int, color ColorMode) videoJob {
+	height := renditionHeight
+	if source.height > 0 && source.width > 0 {
+		height = min(height, source.height)
+		if color == ColorSDR {
+			height = min(height, maxH264Width*source.height/source.width)
+		}
+	}
+	return videoJob{source: source, height: height &^ 1, color: color} // 4:2:0 needs even sides
 }
 
 // toneMapped reports whether HDR must be converted to SDR.

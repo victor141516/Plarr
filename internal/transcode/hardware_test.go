@@ -34,6 +34,24 @@ func names(list []videoStrategy) string {
 	return strings.Join(result, " ")
 }
 
+func TestRenditionsAreNeverEnlargedNorTooWideForTheEncoder(t *testing.T) {
+	for _, tc := range []struct{ width, height, rendition, sdr, hdr int }{
+		{3840, 2160, 1080, 1080, 1080},
+		{3840, 1606, 2160, 1606, 1606}, // enlarging it would be 5164 wide
+		{5120, 2160, 2160, 1728, 2160},
+		{1920, 803, 1080, 802, 802},
+		{0, 0, 720, 720, 720},
+	} {
+		source := DescribeVideo(&probe.Stream{Width: tc.width, Height: tc.height})
+		if got := newVideoJob(source, tc.rendition, ColorSDR).height; got != tc.sdr {
+			t.Errorf("%dx%d as %dp SDR is %d high, want %d", tc.width, tc.height, tc.rendition, got, tc.sdr)
+		}
+		if got := newVideoJob(source, tc.rendition, ColorHDR).height; got != tc.hdr {
+			t.Errorf("%dx%d as %dp HDR is %d high, want %d", tc.width, tc.height, tc.rendition, got, tc.hdr)
+		}
+	}
+}
+
 func TestStrategiesGoFromFastestToSafest(t *testing.T) {
 	for _, tc := range []struct {
 		vendor string

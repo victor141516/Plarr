@@ -48,6 +48,8 @@ func adaptiveManifest(p playback, renditions []config.Rendition) string {
 		fmt.Fprintf(&m, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"%s\",LANGUAGE=\"%s\",DEFAULT=%s,AUTOSELECT=YES,URI=\"audio/%d/index.m3u8%s\"\n",
 			manifestValue(name), manifestValue(language), isDefault, track.Index, query)
 	}
+	// Players name each level after this height, so it is the one of the ladder
+	// even when a smaller source is not enlarged to it.
 	for _, rendition := range renditions {
 		fmt.Fprintf(&m, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"%s\",NAME=\"%s\"%s%s\n%s/index.m3u8%s\n",
 			rendition.PeakBitrate()+audioBitrate, rendition.VideoBitrate+audioBitrate,

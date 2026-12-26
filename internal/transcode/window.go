@@ -77,7 +77,7 @@ func (w AdaptiveVideo) write(ctx context.Context, m *Manager, out windowFiles, t
 	if w.Rendition.Height <= 0 {
 		return errInvalidHeight
 	}
-	job := videoJob{source: w.Source, height: w.Rendition.Height, color: w.Color}
+	job := newVideoJob(w.Source, w.Rendition.Height, w.Color)
 	return m.hardware.encode(ctx, "transcode", job, trace, func(s videoStrategy) (bool, error) {
 		// A failed attempt may have left segments that the next must not mix in.
 		// Starting over is safe even if some were delivered, because every

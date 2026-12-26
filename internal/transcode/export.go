@@ -32,10 +32,7 @@ func remuxArgs(source Original) []string {
 
 // StreamDownload encodes a whole file as fragmented MP4 while it is downloaded.
 func (m *Manager) StreamDownload(ctx context.Context, path string, video VideoSource, r config.Rendition, dst io.Writer) (committed bool, err error) {
-	job := videoJob{source: video, height: r.Height, color: ColorSDR}
-	if video.height > 0 {
-		job.height = min(job.height, video.height)
-	}
+	job := newVideoJob(video, r.Height, ColorSDR)
 	if job.height <= 0 {
 		return false, errInvalidHeight
 	}
