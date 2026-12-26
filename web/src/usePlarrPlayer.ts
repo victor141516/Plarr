@@ -243,14 +243,17 @@ export function usePlarrPlayer() {
 
   let authorizationExpired = false;
   function onAuthorizationExpired(): void {
-    if (authorizationExpired) return;
-    authorizationExpired = true;
-    network.stop();
-    host.send("authorization-expired", {
-      quality: session.quality.value,
-      colorPreference: capabilities.colorPreference.value,
-      playbackRate: video.value?.playbackRate || 1,
-    });
+    // Several requests fail at once, but a seek may also try again later.
+    if (authorizationExpired && session.fatal.value) return;
+    if (!authorizationExpired) {
+      authorizationExpired = true;
+      network.stop();
+      host.send("authorization-expired", {
+        quality: session.quality.value,
+        colorPreference: capabilities.colorPreference.value,
+        playbackRate: video.value?.playbackRate || 1,
+      });
+    }
     session.fail(
       "Playback authorization expired.",
       "The playback grant is no longer valid.",
